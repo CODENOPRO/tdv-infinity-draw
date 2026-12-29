@@ -4,7 +4,8 @@
   "subPath": "",
   "checkIntervalMinutes": 30,
   "changelog": [
-    "v2.0.4: Sửa triệt để lỗi nam châm (bắt toàn thân/râu nến dài, xử lý nến khuyết chỉ số SSMT/Quarter Sequence, không bao giờ neo giữa hư không) & đồng bộ tức thì 0ms khi đổi Timeframe mà không cần đợi hay di chuột",
+    "v2.0.5: Khắc phục triệt để hiện tượng nam châm mất lực hút hoàn toàn (bắt pointer xuyên lớp phủ legend/overlay phụ của TradingView, sửa lỗi pointerleave capture, đồng bộ trạng thái nam châm & chống kẹt cache nến khi đổi TF/Replay)",
+    "v2.0.4: Đồng bộ tức thì 0ms khi đổi Timeframe & lọc nến khuyết chỉ số SSMT / Quarter Sequence",
     "v2.0.3: Cập nhật tự động 1-click ngay trên màn hình TradingView"
   ]
 }

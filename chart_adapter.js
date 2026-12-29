@@ -205,7 +205,8 @@
     return n > 1e11 ? Math.floor(n / 1000) : n;
   }
 
-  function parseValidOhlcBar(idx, val) {
+  function parseValidOhlcBar(idx, rawRow) {
+    const val = Array.isArray(rawRow) ? rawRow : (rawRow && Array.isArray(rawRow.value) ? rawRow.value : null);
     if (!val || val.length < 5) return null;
     // Reject placeholder/projection/whitespace PlotList rows ([time, null, null, null, null] or NaN)
     if (val[0] == null || val[1] == null || val[2] == null || val[3] == null || val[4] == null) return null;
@@ -337,7 +338,14 @@
       const ms = this.mainSeries;
       if (!ms) return null;
       try {
-        return ms.bars?.() || ms.data?.()?.bars?.() || ms.m_data?.bars?.() || null;
+        return (
+          ms.bars?.() ||
+          ms.data?.()?.bars?.() ||
+          ms.m_data?.bars?.() ||
+          ms._data?.bars?.() ||
+          ms.barsProvider?.()?.bars?.() ||
+          null
+        );
       } catch (_) {
         return null;
       }
@@ -494,8 +502,12 @@
 
       // Fast check if current paneCanvas is still valid, same widget, and matches main priceScale height
       if (this.paneCanvas && this.paneCanvas.isConnected) {
+        if (this.paneCanvas.getAttribute('data-qa-id') !== 'pane-top-canvas' && this.paneCanvas.parentElement?.querySelector) {
+          const upgraded = this.paneCanvas.parentElement.querySelector('canvas[data-qa-id="pane-top-canvas"]');
+          if (upgraded) this.paneCanvas = upgraded;
+        }
         const r = this.paneCanvas.getBoundingClientRect();
-        if (r.width > 120 && r.height > 60 && (psHeight <= 0 || Math.abs(r.height - psHeight) <= 3)) {
+        if (r.width > 120 && r.height > 60 && (psHeight <= 0 || Math.abs(r.height - psHeight) <= 4)) {
           this.paneParent = this.paneCanvas.parentElement;
           return this.paneCanvas;
         }

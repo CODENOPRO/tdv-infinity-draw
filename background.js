@@ -112,10 +112,49 @@ function arrayBufferToBase64(buf) {
   return btoa(binary);
 }
 
+let cachedHeadCommit = { key: '', sha: '', branch: '', ts: 0 };
+
+async function resolveFreshCommitRef(spec) {
+  const branchesToTry = spec.branch === 'main' ? ['main', 'master'] : [spec.branch];
+  const cacheKey = `${spec.owner}/${spec.repo}@${spec.branch}`;
+  if (cachedHeadCommit.key === cacheKey && cachedHeadCommit.sha && Date.now() - cachedHeadCommit.ts < 15000) {
+    return { ref: cachedHeadCommit.sha, branch: cachedHeadCommit.branch };
+  }
+  for (const br of branchesToTry) {
+    try {
+      const res = await fetch(`https://api.github.com/repos/${spec.owner}/${spec.repo}/commits/${encodeURIComponent(br)}?_=${Date.now()}`, {
+        cache: 'no-store',
+        headers: { Accept: 'application/vnd.github.v3+json' }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && typeof data.sha === 'string' && data.sha.length >= 7) {
+          cachedHeadCommit = { key: cacheKey, sha: data.sha, branch: br, ts: Date.now() };
+          return { ref: data.sha, branch: br };
+        }
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
 async function fetchRemoteBytes(spec, relFile) {
   const prefix = spec.subPath ? `${spec.subPath}/` : '';
   const ts = Date.now();
   const branchesToTry = spec.branch === 'main' ? ['main', 'master'] : [spec.branch];
+
+  // Resolve exact HEAD commit SHA first so raw.githubusercontent.com bypasses Fastly's 5-min branch CDN cache!
+  const freshCommit = await resolveFreshCommitRef(spec);
+  if (freshCommit) {
+    const shaUrl = `https://raw.githubusercontent.com/${spec.owner}/${spec.repo}/${freshCommit.ref}/${prefix}${relFile}`;
+    try {
+      const res = await fetch(shaUrl, { cache: 'no-store' });
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        return { buf, resolvedBranch: freshCommit.branch };
+      }
+    } catch (_) {}
+  }
 
   for (const br of branchesToTry) {
     const rawUrl = `https://raw.githubusercontent.com/${spec.owner}/${spec.repo}/${br}/${prefix}${relFile}?_=${ts}`;

@@ -387,8 +387,8 @@
       const firstX = this.adapter.indexToX(bars[0].idx);
       const lastX = this.adapter.indexToX(bars[lastIdx].idx);
 
-      // 44px radius matches TradingView Weak Magnet reach + full wick/body touch on tall expansion candles
-      const WEAK_RADIUS = pixel ? 44 : 18;
+      // 52px radius gives strong, unmistakable TradingView magnetic pull near candle wicks/OHLC + full body touch, while releasing cleanly in empty space
+      const WEAK_RADIUS = pixel ? 52 : 20;
       const STRONG_MAX_DX = Math.max(36, barSpacing * 1.75);
       const maxEdgePx = mode === 'weak' ? WEAK_RADIUS : STRONG_MAX_DX;
 
@@ -746,7 +746,7 @@
 
     let latestUpdateState = {
       configured: true,
-      localVersion: window.__TVP_OTA_VERSION__ || '2.0.4',
+      localVersion: window.__TVP_OTA_VERSION__ || '2.0.5',
       remoteVersion: null,
       hasUpdate: false,
       canSilentOta: false,
@@ -1329,6 +1329,7 @@
 
     edge.append(pin, rail);
     qtBody.appendChild(edge);
+    drawing.updateMagnetButtons();
 
     // Exact macOS proximity dock magnification from QT-Quan Tai Bay/frontend/js/app.js
     const dockMotion = matchMedia('(hover: hover) and (min-width: 920px)');
@@ -1620,6 +1621,11 @@
         Workspace.read(DOCK_BOTTOM_KEY, DEFAULT_DOCK_BOTTOM),
         false
       );
+      const savedMag = Workspace.read('terminal_magnet_v1', null);
+      if (savedMag && typeof savedMag === 'object') {
+        drawing.magnetEnabled = Boolean(savedMag.enabled);
+        drawing.magnetMode = savedMag.mode === 'strong' && savedMag.explicit ? 'strong' : 'weak';
+      }
       drawing.updateMagnetButtons();
       if (chartShim.symbol) drawing.loadDrawings(chartShim);
     }
@@ -1825,6 +1831,83 @@
     }, true);
   }
 
+  function isInteractiveUiElement(target) {
+    if (!target || typeof target.closest !== 'function') return false;
+    if (qtHtml.contains(target)) return true;
+    return Boolean(
+      target.closest(
+        '.tv-inline-text-editor, button, input, textarea, select, a, [role="button"], [role="dialog"], [role="menu"], [role="listbox"], [contenteditable="true"], [data-name="legend-delete-action"], [data-name="legend-show-hide-action"], [data-name="legend-settings-action"]'
+      )
+    );
+  }
+
+  function handleChartPointerMove(e) {
+    lastPanePointerEvent = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      shiftKey: e.shiftKey
+    };
+    drawing.hoverPointer = {
+      chart: chartShim,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey
+    };
+    updateLiveMagnetOverlay(e);
+    if (drawing.drawingState && drawing.drawingState.chart === chartShim && !drawing.drawingsLocked) {
+      drawing.lastPointer = {
+        chart: chartShim,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey
+      };
+      drawing.updatePreview(chartShim, e.clientX, e.clientY, e);
+    }
+  }
+
+  // Global capture fallback: keeps magnet & preview 100% responsive even when cursor passes over transparent
+  // sibling layers inside TradingView's pane (e.g. wide legend wrapper, watermark layer, or Pine overlay containers)
+  window.addEventListener('pointermove', (e) => {
+    const paneParent = chartShim.container;
+    if (!paneParent) return;
+    if (paneParent.contains(e.target)) return; // Handled directly by paneParent listener
+    const rect = paneParent.getBoundingClientRect();
+    const insidePane = e.clientX >= rect.left && e.clientX < rect.right && e.clientY >= rect.top && e.clientY < rect.bottom;
+    if (!insidePane || isInteractiveUiElement(e.target)) {
+      if (lastPanePointerEvent || chartShim._magnetSnap || chartShim._hoverGhost) {
+        lastPanePointerEvent = null;
+        clearLiveMagnetOverlay();
+      }
+      return;
+    }
+    handleChartPointerMove(e);
+  }, true);
+
+  let activePanePointController = null;
+  window.addEventListener('pointerdown', (e) => {
+    const paneParent = chartShim.container;
+    if (!paneParent || paneParent.contains(e.target) || !activePanePointController) return;
+    if (e.button !== 0 || drawing.drawingsLocked || isInteractiveUiElement(e.target)) return;
+    const tool = drawing.activeTool;
+    if (!tool || tool === 'crosshair' || tool === 'brush' || tool === 'measure') return;
+    const rect = paneParent.getBoundingClientRect();
+    if (e.clientX >= rect.left && e.clientX < rect.right && e.clientY >= rect.top && e.clientY < rect.bottom) {
+      activePanePointController.onDown(e);
+    }
+  }, true);
+
+  window.addEventListener('pointerup', (e) => {
+    const paneParent = chartShim.container;
+    if (!paneParent || paneParent.contains(e.target) || !activePanePointController) return;
+    if (activePanePointController.hasPending()) {
+      activePanePointController.onUp(e);
+    }
+  }, true);
+
   const boundContainers = new WeakSet();
   function bindPaneContainerIfNeeded(paneParent) {
     if (!paneParent || boundContainers.has(paneParent)) return;
@@ -1847,42 +1930,9 @@
       paneParent.dispatchEvent(synth);
     };
 
-    paneParent.addEventListener('pointermove', (e) => {
-      lastPanePointerEvent = {
-        clientX: e.clientX,
-        clientY: e.clientY,
-        ctrlKey: e.ctrlKey,
-        metaKey: e.metaKey,
-        shiftKey: e.shiftKey
-      };
-      drawing.hoverPointer = {
-        chart: chartShim,
-        clientX: e.clientX,
-        clientY: e.clientY,
-        ctrlKey: e.ctrlKey,
-        metaKey: e.metaKey
-      };
-      updateLiveMagnetOverlay(e);
-      if (drawing.drawingState && drawing.drawingState.chart === chartShim && !drawing.drawingsLocked) {
-        drawing.lastPointer = {
-          chart: chartShim,
-          clientX: e.clientX,
-          clientY: e.clientY,
-          ctrlKey: e.ctrlKey,
-          metaKey: e.metaKey
-        };
-        drawing.updatePreview(chartShim, e.clientX, e.clientY, e);
-      }
-    }, true);
-
-    paneParent.addEventListener('pointerleave', () => {
-      lastPanePointerEvent = null;
-      clearLiveMagnetOverlay();
-    }, true);
-
-    paneParent.addEventListener('pointerdown', (e) => {
+    const onDown = (e) => {
       if (e.button !== 0 || drawing.drawingsLocked) return;
-      if (e.target instanceof Element && e.target.closest('.tv-inline-text-editor, button, input, select, textarea')) return;
+      if (isInteractiveUiElement(e.target)) return;
       const tool = drawing.activeTool;
       if (tool === 'crosshair' || tool === 'brush' || tool === 'measure') return;
       e.preventDefault();
@@ -1905,9 +1955,9 @@
         shiftKey: e.shiftKey,
         startedStep1
       };
-    }, true);
+    };
 
-    paneParent.addEventListener('pointerup', (e) => {
+    const onUp = (e) => {
       if (!pendingPointDown || e.button !== 0) return;
       const down = pendingPointDown;
       pendingPointDown = null;
@@ -1946,7 +1996,28 @@
         updateLiveMagnetOverlay(e);
       }
       setTimeout(() => { suppressNextNativeClick = false; }, 0);
+    };
+
+    activePanePointController = {
+      onDown,
+      onUp,
+      hasPending: () => Boolean(pendingPointDown)
+    };
+
+    paneParent.addEventListener('pointermove', (e) => {
+      handleChartPointerMove(e);
     }, true);
+
+    // Non-capture pointerleave so moving between child canvases inside paneParent NEVER clears magnet erroneously!
+    paneParent.addEventListener('pointerleave', (e) => {
+      if (e.target === paneParent) {
+        lastPanePointerEvent = null;
+        clearLiveMagnetOverlay();
+      }
+    }, false);
+
+    paneParent.addEventListener('pointerdown', onDown, true);
+    paneParent.addEventListener('pointerup', onUp, true);
 
     paneParent.addEventListener('click', (e) => {
       if (e._qtSynthClick) return;
