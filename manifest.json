@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "QT Overlay — TradingView Drawing Suite & Ad Shield",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "description": "Exact 1:1 QT-Quan Tai Bay drawing dock, settings, color picker, templates & volume profile overlaid on TradingView Web + ad/upsell blocker & anti-idle.",
   "permissions": [
     "storage",
     "unlimitedStorage",
-    "declarativeNetRequest"
+    "declarativeNetRequest",
+    "userScripts"
   ],
   "host_permissions": [
     "*://*.tradingview.com/*",

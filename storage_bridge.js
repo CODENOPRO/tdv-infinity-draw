@@ -88,6 +88,25 @@
         reply(id, true, ver);
         return;
       }
+      if (op === 'applyOta') {
+        const resp = await chrome.runtime.sendMessage({ type: 'TVP_APPLY_OTA' });
+        if (!resp || !resp.ok) throw new Error(resp?.error || 'OTA update failed');
+        reply(id, true, resp.data);
+        return;
+      }
+      if (op === 'fetchReleaseBundle') {
+        const resp = await chrome.runtime.sendMessage({ type: 'TVP_FETCH_RELEASE_BUNDLE' });
+        if (!resp || !resp.ok) throw new Error(resp?.error || 'Download release failed');
+        reply(id, true, resp.data);
+        return;
+      }
+      if (op === 'reloadExtension') {
+        reply(id, true, true);
+        setTimeout(() => {
+          chrome.runtime.sendMessage({ type: 'TVP_RELOAD_EXTENSION' }).catch(() => {});
+        }, 40);
+        return;
+      }
       throw new Error('Unknown storage op: ' + String(op));
     } catch (err) {
       reply(id, false, null, err?.message || err);

@@ -1,6 +1,9 @@
 // C:/Users/Admin/.gemini/antigravity/scratch/tv-overlay-pro/qt_bootstrap.js
 // Pre-vendor bootstrap: mounts <qt-html>/<qt-body>, routes QT popovers into <qt-body>, and provides unlimited Workspace storage.
 
+(() => {
+if (window.__TVP_OTA_ACTIVE__ && !window.__TVP_RUNNING_OTA__) return;
+
 const Workspace = (() => {
   const PREFIX = 'tvp_ws_';
   const mem = new Map();
@@ -209,4 +212,5 @@ window.Workspace = Workspace;
 
   window.showToast = showToast;
   window.__QT_ROOT_HOST__ = { qtHtml, qtBody, toastContainer, showToast };
+})();
 })();

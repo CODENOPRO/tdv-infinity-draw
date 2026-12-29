@@ -2,6 +2,7 @@
 (() => {
   'use strict';
 
+  if (window.__TVP_OTA_ACTIVE__ && !window.__TVP_RUNNING_OTA__) return;
   if (window.__TVP_AD_SHIELD__) return;
 
   const SAFE_DIALOG_TOKENS = [

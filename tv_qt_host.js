@@ -4,11 +4,23 @@
 (() => {
   'use strict';
 
+  if (window.__TVP_OTA_ACTIVE__ && !window.__TVP_RUNNING_OTA__) return;
   if (window.__TVP_QT_MOUNTED__) return;
   window.__TVP_QT_MOUNTED__ = true;
 
   const { Storage, Updater, ChartAdapter } = window.__TVP_CORE__;
   const { qtHtml, qtBody, toastContainer, showToast } = window.__QT_ROOT_HOST__;
+
+  // Show post-auto-update confirmation toast right after automatic reload
+  try {
+    const updatedTo = sessionStorage.getItem('tvp_post_update_ver');
+    if (updatedTo) {
+      sessionStorage.removeItem('tvp_post_update_ver');
+      setTimeout(() => {
+        showToast(`Đã tự động cập nhật thành công lên v${updatedTo}!`, 'success');
+      }, 650);
+    }
+  } catch (_) {}
 
   // Connect Workspace writes to unlimited chrome.storage.local
   const writeTimers = new Map();
@@ -682,9 +694,10 @@
 
     let latestUpdateState = {
       configured: true,
-      localVersion: '2.0.2',
+      localVersion: window.__TVP_OTA_VERSION__ || '2.0.3',
       remoteVersion: null,
       hasUpdate: false,
+      canSilentOta: false,
       dismissedVersion: '',
       owner: 'CODENOPRO',
       repo: 'tdv-infinity-draw',
@@ -695,8 +708,178 @@
       error: null
     };
     let notifiedVersionThisSession = '';
+    let updateInProgress = false;
 
-    // Build QT-native Update Dialog (#qt-update-modal) — preconfigured to CODENOPRO/tdv-infinity-draw (zero user input required)
+    // Persist FileSystemDirectoryHandle in IndexedDB so folder permission is remembered permanently after first click
+    const FS_DB_NAME = 'tvp_ext_updater_db_v1';
+    const FS_STORE = 'handles';
+    const FS_KEY = 'ext_dir_handle';
+
+    function openUpdaterIdb() {
+      return new Promise((resolve, reject) => {
+        if (typeof indexedDB === 'undefined') return reject(new Error('IndexedDB unavailable'));
+        const req = indexedDB.open(FS_DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(FS_STORE)) db.createObjectStore(FS_STORE);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function loadSavedDirHandle() {
+      try {
+        const db = await openUpdaterIdb();
+        return await new Promise((resolve) => {
+          const tx = db.transaction(FS_STORE, 'readonly');
+          const req = tx.objectStore(FS_STORE).get(FS_KEY);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => resolve(null);
+        });
+      } catch (_) {
+        return null;
+      }
+    }
+
+    async function saveDirHandle(handle) {
+      try {
+        const db = await openUpdaterIdb();
+        await new Promise((resolve) => {
+          const tx = db.transaction(FS_STORE, 'readwrite');
+          tx.objectStore(FS_STORE).put(handle, FS_KEY);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        });
+      } catch (_) {}
+    }
+
+    async function verifyQtManifestDir(dirHandle) {
+      try {
+        const fh = await dirHandle.getFileHandle('manifest.json', { create: false });
+        const file = await fh.getFile();
+        const parsed = JSON.parse(await file.text());
+        if (parsed && parsed.manifest_version === 3) return dirHandle;
+      } catch (_) {}
+      // Check one nested subfolder level in case user selected outer extracted ZIP wrapper folder
+      try {
+        for await (const [, entry] of dirHandle.entries()) {
+          if (entry.kind === 'directory') {
+            try {
+              const fh = await entry.getFileHandle('manifest.json', { create: false });
+              const parsed = JSON.parse(await (await fh.getFile()).text());
+              if (parsed && parsed.manifest_version === 3) return entry;
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    function base64ToUint8Array(b64) {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    async function writeFileToDirHandle(rootDir, relPath, bytes) {
+      const parts = String(relPath).split('/').filter(Boolean);
+      let curDir = rootDir;
+      for (let i = 0; i < parts.length - 1; i++) {
+        curDir = await curDir.getDirectoryHandle(parts[i], { create: true });
+      }
+      const fh = await curDir.getFileHandle(parts[parts.length - 1], { create: true });
+      const writable = await fh.createWritable();
+      await writable.write(bytes);
+      await writable.close();
+    }
+
+    async function performOneClickUpdate(statusBtn = null) {
+      if (updateInProgress) return;
+      updateInProgress = true;
+      const origLabel = statusBtn ? statusBtn.textContent : '';
+      const setStatus = (txt) => {
+        if (statusBtn) {
+          statusBtn.disabled = true;
+          statusBtn.textContent = txt;
+        }
+      };
+
+      try {
+        // Path A: Zero-prompt instant Cloud OTA when chrome.userScripts is unlocked
+        if (latestUpdateState.canSilentOta && Updater?.applyOta) {
+          setStatus('Đang tự cập nhật…');
+          showToast('Đang tải và áp dụng bản cập nhật mới…', 'info');
+          const res = await Updater.applyOta();
+          try { sessionStorage.setItem('tvp_post_update_ver', res.version); } catch (_) {}
+          window.location.reload();
+          return;
+        }
+
+        // Path B: Direct In-Browser Folder Write + Automatic Extension Reload (zero update.bat, zero edge://extensions!)
+        if (typeof window.showDirectoryPicker === 'function' && Updater?.fetchReleaseBundle) {
+          let targetDir = null;
+          const saved = await loadSavedDirHandle();
+          if (saved) {
+            try {
+              let perm = await saved.queryPermission({ mode: 'readwrite' });
+              if (perm !== 'granted') perm = await saved.requestPermission({ mode: 'readwrite' });
+              if (perm === 'granted') {
+                targetDir = await verifyQtManifestDir(saved);
+              }
+            } catch (_) {}
+          }
+
+          if (!targetDir) {
+            showToast('Chọn thư mục QT Overlay (chỉ cần chọn 1 lần đầu duy nhất)…', 'info');
+            const picked = await window.showDirectoryPicker({ id: 'qt_overlay_ext_dir', mode: 'readwrite' });
+            targetDir = await verifyQtManifestDir(picked);
+            if (!targetDir) {
+              throw new Error('Thư mục vừa chọn không chứa manifest.json của QT Overlay! Hãy chọn đúng thư mục cài extension.');
+            }
+            await saveDirHandle(targetDir);
+          }
+
+          setStatus('Đang tải code mới…');
+          const bundle = await Updater.fetchReleaseBundle();
+          if (!bundle?.files?.length) throw new Error('Không nhận được danh sách file cập nhật từ GitHub.');
+
+          setStatus('Đang ghi bản mới…');
+          const nonManifest = bundle.files.filter(f => f.path !== 'manifest.json');
+          const manifestEntry = bundle.files.find(f => f.path === 'manifest.json');
+          for (const item of nonManifest) {
+            await writeFileToDirHandle(targetDir, item.path, base64ToUint8Array(item.b64));
+          }
+          if (manifestEntry) {
+            await writeFileToDirHandle(targetDir, 'manifest.json', base64ToUint8Array(manifestEntry.b64));
+          }
+
+          setStatus('Đang khởi động lại…');
+          try { sessionStorage.setItem('tvp_post_update_ver', bundle.version); } catch (_) {}
+          setTimeout(() => { window.location.reload(); }, 750);
+          await Updater.reloadExtension().catch(() => {});
+          return;
+        }
+
+        // Fallback if browser lacks showDirectoryPicker
+        if (latestUpdateState.zipUrl) window.open(latestUpdateState.zipUrl, '_blank', 'noopener');
+      } catch (err) {
+        if (err && (err.name === 'AbortError' || /aborted|user gesture/i.test(String(err.message || '')))) {
+          // User cancelled picker
+        } else {
+          showToast(String(err?.message || 'Cập nhật tự động không thành công.'), 'alert');
+        }
+      } finally {
+        updateInProgress = false;
+        if (statusBtn) {
+          statusBtn.disabled = false;
+          statusBtn.textContent = origLabel;
+        }
+      }
+    }
+
+    // Build QT-native Update Dialog (#qt-update-modal) — 1-click automatic update on screen
     const updateModal = document.createElement('div');
     updateModal.id = 'qt-update-modal';
     updateModal.className = 'modal drawing-settings';
@@ -705,7 +888,7 @@
     updateModal.innerHTML = `
       <div class="modal-content drawing-dialog qt-update-dialog">
         <div class="modal-header">
-          <div class="drawing-title-wrap"><span>QT Overlay · Cập nhật phiên bản</span></div>
+          <div class="drawing-title-wrap"><span>QT Overlay · Cập nhật tự động</span></div>
           <button type="button" class="modal-close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
         <div class="modal-body qt-update-body">
@@ -715,18 +898,17 @@
             <ul class="qt-upd-changelog" id="qt-upd-changelog"></ul>
           </div>
           <div class="qt-upd-guide" id="qt-upd-guide">
-            <div class="qt-upd-section-title">Cập nhật nhanh không cần cài lại (giữ 100% hình vẽ)</div>
-            <ol class="qt-upd-steps">
-              <li>Mở thư mục extension, nháy đúp chạy <code>update.bat</code> (tự tải code mới nhất về đè tại chỗ, không mất hình vẽ) — hoặc tải gói <code>.zip</code> bên dưới giải nén đè vào thư mục cũ.</li>
-              <li>Vào <code>edge://extensions</code> bấm nút <strong>Reload (↻)</strong> rồi nhấn <strong>F5</strong> tab TradingView.</li>
+            <div class="qt-upd-section-title">Cập nhật tự động ngay trên màn hình (giữ 100% hình vẽ)</div>
+            <ol class="qt-upd-steps" id="qt-upd-steps-list">
+              <li>Bấm <strong>Cập nhật tự động ngay</strong> — extension tự tải bản mới từ GitHub, tự nạp lại extension và tự làm mới trang (không cần mở file <code>update.bat</code> hay vào <code>edge://extensions</code>).</li>
             </ol>
           </div>
         </div>
         <div class="modal-footer qt-upd-footer">
           <button type="button" id="qt-upd-check-btn" class="btn-secondary">Kiểm tra ngay</button>
-          <button type="button" id="qt-upd-dismiss-btn" class="btn-secondary" hidden>Bỏ qua bản này</button>
+          <button type="button" id="qt-upd-dismiss-btn" class="btn-secondary" hidden>Bỏ qua</button>
           <a id="qt-upd-github-link" class="btn-secondary qt-upd-link-btn" target="_blank" rel="noopener noreferrer">GitHub</a>
-          <a id="qt-upd-zip-link" class="btn-primary qt-upd-link-btn" target="_blank" rel="noopener noreferrer" hidden>Tải bản mới (.zip)</a>
+          <button type="button" id="qt-upd-auto-btn" class="btn-primary" hidden>Cập nhật tự động ngay</button>
           <button type="button" id="qt-upd-close-btn" class="btn-primary">Đóng</button>
         </div>
       </div>
@@ -738,6 +920,9 @@
     };
     updateModal.querySelector('.modal-close').onclick = closeUpdateModal;
     updateModal.querySelector('#qt-upd-close-btn').onclick = closeUpdateModal;
+    updateModal.querySelector('#qt-upd-auto-btn').onclick = (ev) => {
+      performOneClickUpdate(ev.currentTarget);
+    };
     updateModal.addEventListener('pointerdown', (ev) => {
       if (ev.target === updateModal) closeUpdateModal();
     });
@@ -747,9 +932,10 @@
       const card = updateModal.querySelector('#qt-upd-status-card');
       const clWrap = updateModal.querySelector('#qt-upd-changelog-wrap');
       const clList = updateModal.querySelector('#qt-upd-changelog');
+      const stepsList = updateModal.querySelector('#qt-upd-steps-list');
       const dismissBtn = updateModal.querySelector('#qt-upd-dismiss-btn');
       const ghLink = updateModal.querySelector('#qt-upd-github-link');
-      const zipLink = updateModal.querySelector('#qt-upd-zip-link');
+      const autoBtn = updateModal.querySelector('#qt-upd-auto-btn');
       const closeBtn = updateModal.querySelector('#qt-upd-close-btn');
 
       if (s.error) {
@@ -757,10 +943,16 @@
         card.innerHTML = `<div class="qt-upd-ver-line">Phiên bản hiện tại: <strong>v${s.localVersion}</strong></div><div class="qt-upd-sub">${s.error}</div>`;
       } else if (s.hasUpdate) {
         card.className = 'qt-upd-status-card has-update';
-        card.innerHTML = `<div class="qt-upd-badge-pill">CÓ BẢN CẬP NHẬT MỚI</div><div class="qt-upd-ver-line">Hiện tại <strong>v${s.localVersion}</strong> → Mới nhất <strong>v${s.remoteVersion}</strong></div><div class="qt-upd-sub">Đã có bản mới trên GitHub (${s.owner || 'CODENOPRO'}/${s.repo || 'tdv-infinity-draw'}).</div>`;
+        card.innerHTML = `<div class="qt-upd-badge-pill">CÓ BẢN CẬP NHẬT MỚI</div><div class="qt-upd-ver-line">Hiện tại <strong>v${s.localVersion}</strong> → Mới nhất <strong>v${s.remoteVersion}</strong></div><div class="qt-upd-sub">Bấm nút <strong>Cập nhật tự động ngay</strong> bên dưới để nâng cấp trực tiếp.</div>`;
       } else {
         card.className = 'qt-upd-status-card up-to-date';
         card.innerHTML = `<div class="qt-upd-ver-line">Đang ở bản mới nhất: <strong>v${s.localVersion}</strong></div><div class="qt-upd-sub">Đồng bộ tự động với <code>${s.owner || 'CODENOPRO'}/${s.repo || 'tdv-infinity-draw'}</code>.</div>`;
+      }
+
+      if (stepsList) {
+        stepsList.innerHTML = s.canSilentOta
+          ? '<li>Chế độ <strong>Cloud OTA</strong> đang bật: bấm <strong>Cập nhật tự động ngay</strong> là tự nâng cấp và tải lại trong 1 giây (0 hộp thoại).</li>'
+          : '<li>Bấm <strong>Cập nhật tự động ngay</strong>: lần đầu tiên chọn thư mục cài extension 1 lần duy nhất, các lần sau chỉ cần 1 cú bấm là tự ghi bản mới, tự Reload extension và tự F5 trang! (Mẹo: bật thêm <em>Allow User Scripts</em> trong Details của extension để cập nhật ngầm 0 hộp thoại).</li>';
       }
 
       if (s.hasUpdate && Array.isArray(s.changelog) && s.changelog.length) {
@@ -778,9 +970,7 @@
       ghLink.hidden = !s.repoUrl;
       if (s.repoUrl) ghLink.href = s.repoUrl;
 
-      zipLink.hidden = !s.hasUpdate || !s.zipUrl;
-      if (s.zipUrl) zipLink.href = s.zipUrl;
-
+      autoBtn.hidden = !s.hasUpdate;
       dismissBtn.hidden = !s.hasUpdate;
       closeBtn.className = s.hasUpdate ? 'btn-secondary' : 'btn-primary';
     };
@@ -804,18 +994,18 @@
       el.innerHTML = `
         <span class="tv-toast-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V6m0 0-4 4m4-4 4 4M5 19h14"/></svg></span>
         <span class="tv-toast-copy">
-          <span class="tv-toast-message">Có bản cập nhật mới <strong>v${state.remoteVersion}</strong> (hiện tại v${state.localVersion})</span>
+          <span class="tv-toast-message">Có bản mới <strong>v${state.remoteVersion}</strong>${state.changelog?.[0] ? ' · ' + String(state.changelog[0]).slice(0, 56) : ''}</span>
         </span>
-        <button type="button" class="qt-toast-action-btn">Cập nhật</button>
+        <button type="button" class="qt-toast-action-btn">Cập nhật ngay</button>
         <button type="button" class="tv-toast-dismiss" aria-label="Close">×</button>
       `;
-      el.querySelector('.qt-toast-action-btn').onclick = () => {
-        el.remove();
-        openUpdateModal();
+      const actBtn = el.querySelector('.qt-toast-action-btn');
+      actBtn.onclick = () => {
+        performOneClickUpdate(actBtn);
       };
       el.querySelector('.tv-toast-dismiss').onclick = () => el.remove();
       toastContainer.appendChild(el);
-      setTimeout(() => { if (el.isConnected) el.remove(); }, 14000);
+      setTimeout(() => { if (el.isConnected && !updateInProgress) el.remove(); }, 35000);
     };
 
     const applyUpdateState = (nextState, { silent = false } = {}) => {

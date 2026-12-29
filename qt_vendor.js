@@ -4,6 +4,8 @@
 
 /* Canonical 4-asset display & tick metadata registry (syncs with schemas/assets.json). */
 (() => {
+if (window.__TVP_OTA_ACTIVE__ && !window.__TVP_RUNNING_OTA__) return;
+(() => {
   const REGISTRY = Object.freeze([
     { symbol: 'NQ1!', micro: 'MNQ1!', name: 'Nasdaq 100', desc: 'Nasdaq 100 E-mini Futures · CME', exchange: 'CME', wsId: 0, quicId: 1, tickSize: 0.25, precision: 2, pointValue: 20, icon: 'nasdaq-100', group: 'indices', etf: 'QQQ', ivLabel: 'VXN', tol: 8.0, minDist: 14.0 },
     { symbol: 'ES1!', micro: 'MES1!', name: 'S&P 500', desc: 'S&P 500 E-mini Futures · CME', exchange: 'CME', wsId: 1, quicId: 2, tickSize: 0.25, precision: 2, pointValue: 50, icon: 's-and-p-500', group: 'indices', etf: 'SPY', ivLabel: 'VIX', tol: 2.5, minDist: 3.5 },
@@ -7527,3 +7529,4 @@ document.addEventListener('click',event=>{
 
 
 window.VolumeProfile = VolumeProfile; window.DrawingModel = DrawingModel; window.ColorPicker = ColorPicker; window.TemplateMenu = TemplateMenu; window.DrawingSettings = DrawingSettings; window.DrawingEditor = DrawingEditor; window.DrawingManager = DrawingManager; window.TerminalSettingsPanels = TerminalSettingsPanels; window.TerminalLanguage = TerminalLanguage; window.ui = ui;
+})();

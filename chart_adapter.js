@@ -2,6 +2,7 @@
 (() => {
   'use strict';
 
+  if (window.__TVP_OTA_ACTIVE__ && !window.__TVP_RUNNING_OTA__) return;
   if (window.__TVP_CORE__) return;
 
   const BRIDGE_CHANNEL = 'TVP_BRIDGE_V1';
@@ -47,6 +48,15 @@
     },
     async dismiss(version) {
       return await callBridge('dismissUpdate', { version: String(version || '') }, 2500);
+    },
+    async applyOta() {
+      return await callBridge('applyOta', {}, 25000);
+    },
+    async fetchReleaseBundle() {
+      return await callBridge('fetchReleaseBundle', {}, 30000);
+    },
+    async reloadExtension() {
+      return await callBridge('reloadExtension', {}, 2000);
     }
   };
 
