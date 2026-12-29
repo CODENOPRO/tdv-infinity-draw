@@ -1,0 +1,36 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "initiatorDomains": ["tradingview.com"],
+      "requestDomains": [
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "googletagservices.com",
+        "adnxs.com",
+        "criteo.com",
+        "criteo.net",
+        "rubiconproject.com",
+        "pubmatic.com",
+        "casalemedia.com",
+        "openx.net",
+        "amazon-adsystem.com",
+        "taboola.com",
+        "outbrain.com",
+        "moatads.com",
+        "adsafeprotected.com"
+      ],
+      "resourceTypes": [
+        "script",
+        "sub_frame",
+        "xmlhttprequest",
+        "image",
+        "ping",
+        "media"
+      ]
+    }
+  }
+]

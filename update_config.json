@@ -1,0 +1,9 @@
+{
+  "githubRepo": "CODENOPRO/tdv-infinity-draw",
+  "branch": "main",
+  "subPath": "",
+  "checkIntervalMinutes": 30,
+  "changelog": [
+    "Bản phát hành v2.0.0: Bộ công cụ vẽ không giới hạn, chặn quảng cáo/popup nâng cấp & tự báo update từ GitHub"
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "manifest_version": 3,
+  "name": "QT Overlay — TradingView Drawing Suite & Ad Shield",
+  "version": "2.0.0",
+  "description": "Exact 1:1 QT-Quan Tai Bay drawing dock, settings, color picker, templates & volume profile overlaid on TradingView Web + ad/upsell blocker & anti-idle.",
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "*://*.tradingview.com/*",
+    "https://raw.githubusercontent.com/*",
+    "https://api.github.com/*",
+    "https://github.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "ad_network_rules",
+        "enabled": true,
+        "path": "ad_rules.json"
+      }
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.tradingview.com/*"
+      ],
+      "css": [
+        "ad_shield.css",
+        "qt_styles.css"
+      ],
+      "js": [
+        "storage_bridge.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "*://*.tradingview.com/*"
+      ],
+      "js": [
+        "ad_shield.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "*://*.tradingview.com/*"
+      ],
+      "js": [
+        "qt_bootstrap.js",
+        "qt_vendor.js",
+        "chart_adapter.js",
+        "tv_qt_host.js"
+      ],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    }
+  ]
+}
