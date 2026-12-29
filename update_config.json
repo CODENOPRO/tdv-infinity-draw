@@ -4,6 +4,6 @@
   "subPath": "",
   "checkIntervalMinutes": 30,
   "changelog": [
-    "Bản phát hành v2.0.0: Bộ công cụ vẽ không giới hạn, chặn quảng cáo/popup nâng cấp & tự báo update từ GitHub"
+    "v2.0.1: Xóa sạch viền đen (strokeText halo) quanh chữ trên mọi công cụ vẽ (Fib, Box, Line, Text...) & nhận diện chính xác màu nền thực của vùng biểu đồ"
   ]
 }

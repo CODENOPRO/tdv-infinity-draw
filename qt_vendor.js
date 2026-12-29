@@ -2718,11 +2718,7 @@ const DrawingModel = (() => {
     const effTextOp = Number(d.textStyle?.opacity ?? 100);
     const effTextColor = effTextOp < 100 ? rgba(hex(resolved.textColor), effTextOp) : resolved.textColor;
     const crispW = resolved.crispWidth;
-    const haloCol = chart.config?.bg || chart.appearance?.bg || '#131722';
     const qtText = (t, x, y) => {
-      if (!chart._isDragging && !chart._viewportMoving && (d._qtQLabel || d._qtTrueOpen || d._qtSsmt || d._qtPrevHl || d._qtSd || d._qtTpd || d._qtSwingHl) && !d.labelBg && ctx.strokeText) {
-        ctx.save(); ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = haloCol; ctx.strokeText(t, x, y); ctx.restore();
-      }
       ctx.fillText(t, x, y);
     };
     ctx.strokeStyle=rgba(effBorderColor,d.strokeOpacity);ctx.lineWidth=crispW(d.width);ctx.setLineDash(d._qtCycleLine&&d.lineStyle==='dotted'?[1,4]:dash(d.lineStyle));
@@ -3249,7 +3245,7 @@ const DrawingModel = (() => {
       const fSize=d.labelFontSize||12;
       const hAlign=d.horzLabelsAlign||'left',vAlign=d.vertLabelsAlign||'middle';
       const extLeft=d.extend==='left'||d.extend==='both',extRight=d.extend==='right'||d.extend==='both';
-      ctx.font=`${resolved.isDarkBg?'600 ':''}${fSize}px ${DEFAULT_FONT}`;
+      ctx.font=`${fSize}px ${DEFAULT_FONT}`;
       ctx.textBaseline=vAlign==='top'?'bottom':vAlign==='bottom'?'top':'middle';
       let labelX;
       if(hAlign==='right'){
@@ -3283,9 +3279,6 @@ const DrawingModel = (() => {
         }
         if(lblText){
           const drawY=vAlign==='middle'?lv.y+midOffsetY(lblText):lv.y+labelOffY;
-          if(resolved.isDarkBg&&ctx.strokeText){
-            ctx.save();ctx.lineJoin='round';ctx.lineWidth=2.5;ctx.strokeStyle=haloCol;ctx.strokeText(lblText,labelX,drawY);ctx.restore();
-          }
           ctx.fillStyle=rgba(lv.color,lvOp);
           ctx.fillText(lblText,labelX,drawY);
         }
@@ -3626,17 +3619,13 @@ const DrawingModel = (() => {
           ctx.setLineDash([]);
         }
         ctx.textAlign='left';ctx.textBaseline='top';ctx.fillStyle=effTextColor||'#2962ff';
-        const useHalo=!resolved.isQtAuto&&resolved.isDarkBg&&!style.fillBackground&&typeof ctx.strokeText==='function';
         wLines.forEach((text,index)=>{
           const ty=g.a.y+index*lh;
-          if(useHalo){ctx.save();ctx.lineJoin='round';ctx.lineWidth=2.5;ctx.strokeStyle=haloCol;ctx.strokeText(text,g.a.x,ty);ctx.restore();}
           ctx.fillText(text,g.a.x,ty);
         });
       }else{
         ctx.textAlign=style.horizontal;ctx.fillStyle=effTextColor;
-        const useHalo=!resolved.isQtAuto&&resolved.isDarkBg&&!style.fillBackground&&typeof ctx.strokeText==='function';
         const drawLabel=(text,lx,ly)=>{
-          if(useHalo){ctx.save();ctx.lineJoin='round';ctx.lineWidth=2.5;ctx.strokeStyle=haloCol;ctx.strokeText(text,lx,ly);ctx.restore();}
           ctx.fillText(text,lx,ly);
         };
         const visL=d._qtQsCell?Math.max(0,left):left,visR=d._qtQsCell?Math.min(width||right,right):right,padEdge=d._qtQsCell?6:EDGE_INSET;

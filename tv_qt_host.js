@@ -39,17 +39,72 @@
     return s;
   }
 
+  function cssColorToHex(raw) {
+    const s = String(raw || '').trim();
+    if (!s || s === 'transparent') return null;
+    if (/^#[0-9a-f]{6}$/i.test(s)) return s.toLowerCase();
+    if (/^#[0-9a-f]{8}$/i.test(s)) {
+      const a = parseInt(s.slice(7, 9), 16) / 255;
+      return a > 0.35 ? s.slice(0, 7).toLowerCase() : null;
+    }
+    if (/^#[0-9a-f]{3}$/i.test(s)) {
+      return ('#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3]).toLowerCase();
+    }
+    const m = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?/.exec(s);
+    if (m) {
+      if (m[4] !== undefined && Number(m[4]) <= 0.35) return null;
+      const toHex = (n) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, '0');
+      return `#${toHex(m[1])}${toHex(m[2])}${toHex(m[3])}`;
+    }
+    return null;
+  }
+
+  function isHexDark(hexColor) {
+    const m = /^#([0-9a-f]{6})$/i.exec(String(hexColor || '').trim());
+    if (!m) return true;
+    const lum = (
+      0.2126 * parseInt(m[1].slice(0, 2), 16) +
+      0.7152 * parseInt(m[1].slice(2, 4), 16) +
+      0.0722 * parseInt(m[1].slice(4, 6), 16)
+    ) / 255;
+    return lum < 0.45;
+  }
+
   function detectTradingViewDark() {
     const html = document.documentElement;
     if (html.classList.contains('theme-light')) return false;
     if (html.classList.contains('theme-dark')) return true;
-    const bg = getComputedStyle(document.body || html).backgroundColor || '';
-    const m = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(bg);
-    if (m) {
-      const lum = (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) / 255;
-      return lum < 0.5;
+    const hex = cssColorToHex(getComputedStyle(document.body || html).backgroundColor || '');
+    return hex ? isHexDark(hex) : true;
+  }
+
+  // Read TradingView's ACTUAL chart pane canvas background color (handles Dark UI + Custom Cream/Light Chart Background!)
+  function getActualChartBgHex(adapter) {
+    const model = adapter?.model;
+    if (model) {
+      const candidates = [
+        () => model.backgroundTopColor?.()?.value?.(),
+        () => model.backgroundColor?.()?.value?.(),
+        () => model.properties?.()?.childs?.()?.paneProperties?.childs?.()?.background?.value?.(),
+        () => model.properties?.()?.paneProperties?.background?.value?.()
+      ];
+      for (const fn of candidates) {
+        try {
+          const hex = cssColorToHex(fn());
+          if (hex) return hex;
+        } catch (_) {}
+      }
     }
-    return true;
+    let el = adapter?.paneParent;
+    let depth = 0;
+    while (el && el !== document.body && el !== document.documentElement && depth++ < 8) {
+      try {
+        const hex = cssColorToHex(getComputedStyle(el).backgroundColor);
+        if (hex) return hex;
+      } catch (_) {}
+      el = el.parentElement;
+    }
+    return detectTradingViewDark() ? '#131722' : '#ffffff';
   }
 
   // Apply exact QT-Quan Tai Bay dock/panel theme variables onto <qt-html>
@@ -218,11 +273,11 @@
     }
 
     get config() {
-      return { bg: detectTradingViewDark() ? '#131722' : '#ffffff' };
+      return { bg: getActualChartBgHex(this.adapter) };
     }
 
     get appearance() {
-      return { bg: detectTradingViewDark() ? '#131722' : '#ffffff' };
+      return { bg: getActualChartBgHex(this.adapter) };
     }
 
     get plotRight() {
@@ -398,7 +453,7 @@
           }
           if (this._magnetSnap && Number.isFinite(this._magnetSnap.x) && Number.isFinite(this._magnetSnap.y)) {
             const ms = this._magnetSnap;
-            const dark = detectTradingViewDark();
+            const dark = isHexDark(getActualChartBgHex(this.adapter));
             const hairW = Math.max(1, Math.floor(dpr)) / dpr;
             const sx = (Math.floor(ms.x * dpr + 1e-5) + 0.5) / dpr;
             const sy = (Math.floor(ms.y * dpr + 1e-5) + 0.5) / dpr;
@@ -595,7 +650,7 @@
 
     let latestUpdateState = {
       configured: true,
-      localVersion: '2.0.0',
+      localVersion: '2.0.1',
       remoteVersion: null,
       hasUpdate: false,
       dismissedVersion: '',
