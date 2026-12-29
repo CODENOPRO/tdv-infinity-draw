@@ -2098,30 +2098,47 @@ const DrawingModel = (() => {
     const b = Math.floor(fi);
     return fut[b] + (fi - b) * (fut[b + 1] - fut[b]);
   }
-  function logicalIndex(chart, time) {
+  function logicalIndex(chart, time, continuous=false) {
     const bars = chart.bars;
     if (!bars.length) return null;
+    const tfSec = Math.max(1, Number(chart.tfSeconds) || 60);
     const lastIdx = bars.length - 1;
     const lastT = bars[lastIdx].time;
-    if (time < bars[0].time) return (time-bars[0].time)/chart.tfSeconds;
+    if (time < bars[0].time) {
+      const off = (time - bars[0].time) / tfSec;
+      return continuous ? off : Math.floor(off + 1e-9);
+    }
     if (time > lastT) {
       const fut = chart._futureTimes;
       if (fut && fut.length) {
         if (time === fut[0]) return bars.length;
-        if (time < fut[0]) return lastIdx + (time - lastT) / (fut[0] - lastT);
+        if (time < fut[0]) return continuous ? (lastIdx + (time - lastT) / (fut[0] - lastT)) : lastIdx;
         const fLast = fut.length - 1;
-        if (time > fut[fLast]) return bars.length + fLast + (time - fut[fLast]) / chart.tfSeconds;
+        if (time > fut[fLast]) {
+          const offF = (time - fut[fLast]) / tfSec;
+          return bars.length + fLast + (continuous ? offF : Math.floor(offF + 1e-9));
+        }
         let lo = 0, hi = fLast;
         while (lo < hi) { const mid = (lo + hi) >> 1; if (fut[mid] < time) lo = mid + 1; else hi = mid; }
         if (!lo || fut[lo] === time) return bars.length + lo;
-        return bars.length + lo - 1 + (time - fut[lo - 1]) / (fut[lo] - fut[lo - 1]);
+        return continuous
+          ? (bars.length + lo - 1 + (time - fut[lo - 1]) / (fut[lo] - fut[lo - 1]))
+          : (bars.length + lo - 1);
       }
-      return lastIdx + (time - lastT) / chart.tfSeconds;
+      const off = (time - lastT) / tfSec;
+      // TradingView Native LTF->HTF candle containment: timestamps inside current forming HTF candle [lastT, lastT + tfSec) anchor to lastIdx!
+      return lastIdx + (continuous ? off : Math.floor(off + 1e-9));
     }
     let lo=0, hi=lastIdx;
     while (lo < hi) { const mid=(lo+hi)>>1; if (bars[mid].time < time) lo=mid+1; else hi=mid; }
     if (!lo || bars[lo].time === time) return lo;
-    return lo-1+(time-bars[lo-1].time)/(bars[lo].time-bars[lo-1].time);
+    if (continuous) {
+      return lo-1+(time-bars[lo-1].time)/(bars[lo].time-bars[lo-1].time);
+    }
+    const prevT = bars[lo - 1].time, nextT = bars[lo].time;
+    // TradingView Native LTF->HTF candle containment: any LTF timestamp inside [prevT, prevT + tfSec) belongs to parent HTF candle (lo - 1)!
+    if (time < prevT + tfSec) return lo - 1;
+    return (nextT - time <= time - prevT) ? lo : (lo - 1);
   }
   function timeAt(chart, index, continuous=false) {
     if (!chart.bars.length || !Number.isFinite(index)) return null;
@@ -2149,15 +2166,15 @@ const DrawingModel = (() => {
     if (Number.isFinite(x0) && Number.isFinite(x1)) return x0 + frac * (x1 - x0);
     return ts.logicalToCoordinate(Math.round(logical));
   }
-  function point(chart, p) {
+  function point(chart, p, continuous=false) {
     const frame=chart._drawingFrameActive?chart._drawFrame:null;
-    if(!frame){const logical=logicalIndex(chart,p.time);return {x:logical===null?null:logicalToX(chart.chart.timeScale(),logical),y:chart.series.priceToCoordinate(p.price)};}
+    if(!frame||continuous){const logical=logicalIndex(chart,p.time,continuous);return {x:logical===null?null:logicalToX(chart.chart.timeScale(),logical),y:chart.series.priceToCoordinate(p.price)};}
     let x,y;
     if(frame.x.has(p.time))x=frame.x.get(p.time);
     else {
       let logical;
       if(frame.logicals.has(p.time))logical=frame.logicals.get(p.time);
-      else {logical=logicalIndex(chart,p.time);if(frame.logicals.size>=65536)frame.logicals.clear();frame.logicals.set(p.time,logical);}
+      else {logical=logicalIndex(chart,p.time,false);if(frame.logicals.size>=65536)frame.logicals.clear();frame.logicals.set(p.time,logical);}
       x=logical===null?null:logicalToX(chart.chart.timeScale(),logical);frame.x.set(p.time,x);
     }
     if(frame.y.has(p.price))y=frame.y.get(p.price);
@@ -2228,7 +2245,7 @@ const DrawingModel = (() => {
     const a=point(chart,normalized.p1),b=normalized.p2?point(chart,normalized.p2):a,c=normalized.p3?point(chart,normalized.p3):null;
     if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y) || (c && (!Number.isFinite(c.x) || !Number.isFinite(c.y)))) return null;
     if (value.type==='brush'&&value.points?.length) {
-      const points=value.points.map(p=>point(chart,p)).filter(p=>Number.isFinite(p.x)&&Number.isFinite(p.y));
+      const points=value.points.map(p=>point(chart,p,true)).filter(p=>Number.isFinite(p.x)&&Number.isFinite(p.y));
       return { a,b,c,left:Math.min(...points.map(p=>p.x)),right:Math.max(...points.map(p=>p.x)),top:Math.min(...points.map(p=>p.y)),bottom:Math.max(...points.map(p=>p.y)) };
     }
     if (normalized.type==='volume_profile'&&typeof VolumeProfile!=='undefined') {
@@ -2413,7 +2430,7 @@ const DrawingModel = (() => {
     };
     if(value.type==='brush'){
       if(x<g.left-bboxPad||x>g.right+bboxPad||y<g.top-bboxPad||y>g.bottom+bboxPad)return null;
-      const rawPts=(value.points||[]).map(p=>point(chart,p));
+      const rawPts=(value.points||[]).map(p=>point(chart,p,true));
       const points=rawPts.length>5?smoothBrushPoints(rawPts,value.smooth??5):rawPts;
       for(let i=1;i<points.length;i++)if(distance(x,y,points[i-1],points[i])<segTol)return 'body';
       return null;
@@ -2777,7 +2794,7 @@ const DrawingModel = (() => {
         ctx.stroke();
       }
     } else if(d.type==='brush'){
-      const points=smoothBrushPoints((d.points||[]).map(p=>point(chart,p)), d.smooth??5);
+      const points=smoothBrushPoints((d.points||[]).map(p=>point(chart,p,true)), d.smooth??5);
       if(points.length){
         ctx.lineCap='round';ctx.lineJoin='round';ctx.setLineDash([]);ctx.beginPath();
         points.forEach((p,i)=>{if(i)ctx.lineTo(p.x,p.y);else ctx.moveTo(p.x,p.y);});
@@ -5267,9 +5284,9 @@ class DrawingSettings {
       }
     });
     if (brushAnchor && this.draft.points) {
-      const delta = DrawingModel.logicalIndex(this.chart, this.draft.p1.time) - DrawingModel.logicalIndex(this.chart, brushAnchor.time),
+      const delta = DrawingModel.logicalIndex(this.chart, this.draft.p1.time, true) - DrawingModel.logicalIndex(this.chart, brushAnchor.time, true),
         price = this.draft.p1.price - brushAnchor.price;
-      this.draft.points = this.draft.points.map(p => ({ time: DrawingModel.timeAt(this.chart, DrawingModel.logicalIndex(this.chart, p.time) + delta, true), price: p.price + price }));
+      this.draft.points = this.draft.points.map(p => ({ time: DrawingModel.timeAt(this.chart, DrawingModel.logicalIndex(this.chart, p.time, true) + delta, true), price: p.price + price }));
     }
     if (this.draft.type === 'text' && this.draft.anchored && (!Number.isFinite(this.draft.anchorX) || !Number.isFinite(this.draft.anchorY))) {
       const g = DrawingModel.geometry(this.chart, { ...this.draft, anchored: false });
@@ -5450,7 +5467,7 @@ class DrawingEditor {
       else if(action==='duplicate'){
         const draft=structuredClone(this.drawing);draft.id=crypto.randomUUID();draft.locked=false;
         const c=this.selection.chart;draft.p1.time=DrawingModel.timeAt(c,DrawingModel.logicalIndex(c,draft.p1.time)+2);
-        if(draft.points){draft.points=draft.points.map(p=>({...p,time:DrawingModel.timeAt(c,DrawingModel.logicalIndex(c,p.time)+2,true)}));draft.p1={...draft.points[0]};}
+        if(draft.points){draft.points=draft.points.map(p=>({...p,time:DrawingModel.timeAt(c,DrawingModel.logicalIndex(c,p.time,true)+2,true)}));draft.p1={...draft.points[0]};}
         if(draft.p2)draft.p2.time=DrawingModel.timeAt(c,DrawingModel.logicalIndex(c,draft.p2.time)+2);
         if(draft.p3)draft.p3.time=DrawingModel.timeAt(c,DrawingModel.logicalIndex(c,draft.p3.time)+2);
         c.drawings.push(draft);this.manager.saveDrawings(c);this.select(c,draft);
@@ -5987,7 +6004,7 @@ class DrawingEditor {
     else if(['p1_time','p2_time','p1_price','p2_price'].includes(handle))d=DrawingModel.resizeBox(original,handle,point);
     else {for(const key of original.p3?['p1','p2','p3']:original.p2?['p1','p2']:['p1']){d[key].time=DrawingModel.timeAt(chart,DrawingModel.logicalIndex(chart,original[key].time)+delta);if(d.type!=='volume_profile')d[key].price=original[key].price+priceDelta;}}
     if(d.type==='brush'&&original.points&&handle==='body'){
-      d.points=original.points.map(p=>({time:DrawingModel.timeAt(chart,DrawingModel.logicalIndex(chart,p.time)+delta,true),price:p.price+priceDelta}));
+      d.points=original.points.map(p=>({time:DrawingModel.timeAt(chart,DrawingModel.logicalIndex(chart,p.time,true)+delta,true),price:p.price+priceDelta}));
       d.p1={...d.points[0]};
     }
     this.drag.changed=true;this.drag.draft=d;this.preview(d);

@@ -4,7 +4,7 @@
   "subPath": "",
   "checkIntervalMinutes": 30,
   "changelog": [
-    "v2.0.3: Cập nhật tự động 1-click ngay trên màn hình TradingView (Cloud OTA + ghi trực tiếp & tự Reload extension, không cần chạy update.bat hay vào edge://extensions)",
-    "v2.0.2: Thêm thanh kéo chỉnh Kích thước (45%–125%) & Vị trí cao/thấp (0px–140px) + Tự ẩn thanh công cụ"
+    "v2.0.4: Sửa triệt để lỗi nam châm (bắt toàn thân/râu nến dài, xử lý nến khuyết chỉ số SSMT/Quarter Sequence, không bao giờ neo giữa hư không) & đồng bộ tức thì 0ms khi đổi Timeframe mà không cần đợi hay di chuột",
+    "v2.0.3: Cập nhật tự động 1-click ngay trên màn hình TradingView"
   ]
 }

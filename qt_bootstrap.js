@@ -180,8 +180,11 @@ window.Workspace = Workspace;
     }
   }
 
+  const VIET_DIACRITIC_RE = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+
   function showToast(message, type = 'info') {
-    const translate = typeof window.ui === 'function' ? window.ui : (s => s);
+    const strMsg = String(message);
+    const translate = (typeof window.ui === 'function' && !VIET_DIACRITIC_RE.test(strMsg)) ? window.ui : (s => s);
     const isAlert = type === 'alert' || type === 'error';
     const el = document.createElement('div');
     el.className = `tv-toast ${type}`;

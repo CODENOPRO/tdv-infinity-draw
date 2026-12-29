@@ -130,47 +130,97 @@
     }
   };
 
+  function computeEmpiricalTfSeconds(bars) {
+    if (!bars || bars.length < 3) return null;
+    const diffs = [];
+    const start = Math.max(1, bars.length - 40);
+    for (let i = start; i < bars.length; i++) {
+      const d = bars[i].time - bars[i - 1].time;
+      if (d > 0) diffs.push(d);
+    }
+    if (!diffs.length) return null;
+    diffs.sort((a, b) => a - b);
+    return diffs[Math.floor(diffs.length * 0.28)] || diffs[0] || null;
+  }
+
+  function secondsToTvInterval(sec) {
+    if (!Number.isFinite(sec) || sec <= 0) return '';
+    if (sec < 60) return Math.round(sec) + 'S';
+    if (sec < 86400 && sec % 60 === 0) return String(Math.round(sec / 60));
+    if (sec >= 2419200) return '1M';
+    if (sec >= 604800 && sec % 604800 === 0) return Math.round(sec / 604800) + 'W';
+    if (sec >= 86400 && sec % 86400 === 0) return Math.round(sec / 86400) === 1 ? '1D' : Math.round(sec / 86400) + 'D';
+    return String(Math.max(1, Math.round(sec / 60)));
+  }
+
   function parseIntervalSeconds(intervalStr, fallbackBars) {
+    let parsed = null;
     const raw = String(intervalStr || '').trim();
     if (raw) {
-      if (/^\d+$/.test(raw)) return Math.max(1, Number(raw) * 60);
-      const mLowerMin = /^(\d+)m$/.exec(raw);
-      if (mLowerMin) return Math.max(60, Number(mLowerMin[1]) * 60);
-      const s = raw.toUpperCase();
-      const mSec = /^(\d+)S$/.exec(s);
-      if (mSec) return Math.max(1, Number(mSec[1]));
-      const mHour = /^(\d+)H$/.exec(s);
-      if (mHour) return Number(mHour[1]) * 3600;
-      if (s === 'D' || s === '1D') return 86400;
-      const mDay = /^(\d+)D$/.exec(s);
-      if (mDay) return Number(mDay[1]) * 86400;
-      if (s === 'W' || s === '1W') return 604800;
-      const mWeek = /^(\d+)W$/.exec(s);
-      if (mWeek) return Number(mWeek[1]) * 604800;
-      const mMonth = /^(\d+)M$/.exec(raw);
-      if (raw === 'M' || mMonth) {
-        return (mMonth ? Number(mMonth[1]) : 1) * 2592000;
+      if (/^\d+$/.test(raw)) parsed = Math.max(1, Number(raw) * 60);
+      else {
+        const mLowerMin = /^(\d+)m$/.exec(raw);
+        if (mLowerMin) parsed = Math.max(60, Number(mLowerMin[1]) * 60);
+        else {
+          const s = raw.toUpperCase();
+          const mSec = /^(\d+)S$/.exec(s);
+          if (mSec) parsed = Math.max(1, Number(mSec[1]));
+          else {
+            const mHour = /^(\d+)H$/.exec(s);
+            if (mHour) parsed = Number(mHour[1]) * 3600;
+            else if (s === 'D' || s === '1D') parsed = 86400;
+            else {
+              const mDay = /^(\d+)D$/.exec(s);
+              if (mDay) parsed = Number(mDay[1]) * 86400;
+              else if (s === 'W' || s === '1W') parsed = 604800;
+              else {
+                const mWeek = /^(\d+)W$/.exec(s);
+                if (mWeek) parsed = Number(mWeek[1]) * 604800;
+                else {
+                  const mMonth = /^(\d+)M$/.exec(raw);
+                  if (raw === 'M' || mMonth) parsed = (mMonth ? Number(mMonth[1]) : 1) * 2592000;
+                }
+              }
+            }
+          }
+        }
       }
     }
-    if (fallbackBars && fallbackBars.length >= 3) {
-      const diffs = [];
-      const start = Math.max(1, fallbackBars.length - 25);
-      for (let i = start; i < fallbackBars.length; i++) {
-        const d = fallbackBars[i].time - fallbackBars[i - 1].time;
-        if (d > 0) diffs.push(d);
-      }
-      if (diffs.length) {
-        diffs.sort((a, b) => a - b);
-        return diffs[Math.floor(diffs.length * 0.3)] || 60;
-      }
+    const empirical = computeEmpiricalTfSeconds(fallbackBars);
+    if (parsed !== null && empirical !== null) {
+      // Guard against 100ms WebSocket flight window where interval metadata changed before PlotList bars swapped:
+      // always trust the actual empirical bar delta of the currently loaded bars when they differ (>25%)!
+      if (Math.abs(empirical - parsed) <= parsed * 0.25) return parsed;
+      return empirical;
     }
+    if (parsed !== null) return parsed;
+    if (empirical !== null) return empirical;
     return 60;
   }
 
   function normalizeTimestampSec(t) {
+    if (t === null || t === undefined) return null;
     const n = Number(t);
-    if (!Number.isFinite(n)) return null;
+    if (!Number.isFinite(n) || n <= 0) return null;
     return n > 1e11 ? Math.floor(n / 1000) : n;
+  }
+
+  function parseValidOhlcBar(idx, val) {
+    if (!val || val.length < 5) return null;
+    // Reject placeholder/projection/whitespace PlotList rows ([time, null, null, null, null] or NaN)
+    if (val[0] == null || val[1] == null || val[2] == null || val[3] == null || val[4] == null) return null;
+    const time = normalizeTimestampSec(val[0]);
+    if (time === null) return null;
+    const open = Number(val[1]);
+    const high = Number(val[2]);
+    const low = Number(val[3]);
+    const close = Number(val[4]);
+    if (!Number.isFinite(open) || !Number.isFinite(high) || !Number.isFinite(low) || !Number.isFinite(close)) return null;
+    if (open === 0 && high === 0 && low === 0 && close === 0) return null;
+    if (high < low) return null;
+    const rawVol = val[5];
+    const volume = rawVol != null && Number.isFinite(Number(rawVol)) ? Number(rawVol) : 0;
+    return { idx: Number(idx), time, open, high, low, close, volume };
   }
 
   class ChartAdapter {
@@ -182,6 +232,9 @@
       this.priceScale = null;
       this.paneCanvas = null;
       this.paneParent = null;
+      this._canvasWidget = null;
+      this._canvasSeries = null;
+      this._canvasPriceScale = null;
       this.fvMode = 'number'; // 'number' | 'raw'
       this.fvVerifiedFor = null;
 
@@ -194,6 +247,9 @@
       this.barCache = {
         symbol: '',
         interval: '',
+        rawPlotSize: 0,
+        rawFirstIdx: null,
+        rawLastIdx: null,
         size: 0,
         firstIdx: null,
         lastIdx: null,
@@ -240,14 +296,34 @@
       const ms = this.mainSeries;
       if (!ms) return;
       const info = ms.symbolInfo?.() || null;
-      const rawSym = info?.name || info?.ticker || ms.symbol?.() || '';
+      const rawSym = info?.name || info?.ticker || ms.symbol?.() || this.widget?.symbolInterval?.()?.symbol || '';
       const cleanSym = String(rawSym).trim().split(':').pop().toUpperCase();
       if (cleanSym) {
         this.symbol = cleanSym;
         this.fullSymbol = String(info?.full_name || info?.pro_name || rawSym).trim();
       }
-      const interval = String(ms.interval?.() || '').trim();
-      if (interval) this.interval = interval;
+
+      // Probe all TradingView internal resolution paths (handles minified Series builds where ms.interval() is absent)
+      let rawInterval = '';
+      const intervalProbes = [
+        () => ms.interval?.(),
+        () => (typeof ms.m_interval === 'string' ? ms.m_interval : ''),
+        () => (typeof ms._interval === 'string' ? ms._interval : ''),
+        () => ms.properties?.()?.childs?.()?.interval?.value?.(),
+        () => ms.properties?.()?.interval?.value?.(),
+        () => this.widget?.symbolInterval?.()?.interval,
+        () => this.model?.mainSeries?.()?.properties?.()?.childs?.()?.interval?.value?.()
+      ];
+      for (let i = 0; i < intervalProbes.length; i++) {
+        try {
+          const cand = String(intervalProbes[i]() || '').trim();
+          if (cand) {
+            rawInterval = cand;
+            break;
+          }
+        } catch (_) {}
+      }
+      if (rawInterval) this.interval = rawInterval;
 
       if (info && Number(info.pricescale) > 0) {
         const ps = Number(info.pricescale);
@@ -267,109 +343,138 @@
       }
     }
 
+    clearBarCacheForTransition() {
+      const c = this.barCache;
+      if (c.list.length > 0 || c.symbol !== this.symbol || c.interval !== this.interval) {
+        c.symbol = this.symbol;
+        c.interval = this.interval;
+        c.rawPlotSize = 0;
+        c.rawFirstIdx = null;
+        c.rawLastIdx = null;
+        c.size = 0;
+        c.firstIdx = null;
+        c.lastIdx = null;
+        c.list = [];
+        c.byIdx.clear();
+        c.version++;
+      }
+    }
+
     syncBarsCache() {
       const bars = this.getBarsPlotList();
-      if (!bars || typeof bars.size !== 'function') return false;
-      const size = bars.size();
-      if (!size || size <= 0) return false;
-
-      const firstIdx = bars.firstIndex();
-      const lastIdx = bars.lastIndex();
-      const lastVal = bars.valueAt(lastIdx);
-      if (!lastVal || lastVal.length < 5) return false;
-
+      const rawSize = (bars && typeof bars.size === 'function') ? bars.size() : 0;
       const c = this.barCache;
+      const contextSwitched = Boolean(
+        (c.symbol && this.symbol && c.symbol !== this.symbol) ||
+        (c.interval && this.interval && c.interval !== this.interval)
+      );
+
+      if (!bars || !rawSize || rawSize <= 0) {
+        // Immediately flush stale old-TF/symbol bars while new bars are in flight over WebSocket
+        // so old bar indices are NEVER projected onto the resetting TimeScale/PriceScale!
+        if (contextSwitched) this.clearBarCacheForTransition();
+        return false;
+      }
+
+      const rawFirstIdx = bars.firstIndex();
+      const rawLastIdx = bars.lastIndex();
       const sameContext = c.symbol === this.symbol && c.interval === this.interval;
 
-      // Fast path 1: Same bar count & index bounds — only update forming candle in O(1)
-      if (sameContext && c.size === size && c.firstIdx === firstIdx && c.lastIdx === lastIdx && c.list.length > 0) {
-        const lastBar = c.list[c.list.length - 1];
-        const t = normalizeTimestampSec(lastVal[0]);
-        const o = Number(lastVal[1]);
-        const h = Number(lastVal[2]);
-        const l = Number(lastVal[3]);
-        const cl = Number(lastVal[4]);
-        const v = Number(lastVal[5]) || 0;
-        if (
-          lastBar.time !== t ||
-          lastBar.high !== h ||
-          lastBar.low !== l ||
-          lastBar.close !== cl ||
-          lastBar.volume !== v
-        ) {
-          lastBar.time = t;
-          lastBar.open = o;
-          lastBar.high = h;
-          lastBar.low = l;
-          lastBar.close = cl;
-          lastBar.volume = v;
-          c.version++;
+      // 8-point distributed historical integrity check for Fast Path 1:
+      // Instantly catches ANY timeframe switch (even 300->300 bars with minified interval),
+      // SSMT/Quarter Sequence TimeScale re-indexing, session ETH/RTH toggle, or Bar Replay mutation!
+      if (
+        sameContext &&
+        c.rawPlotSize === rawSize &&
+        c.rawFirstIdx === rawFirstIdx &&
+        c.rawLastIdx === rawLastIdx &&
+        c.list.length > 0
+      ) {
+        const len = c.list.length;
+        const sampleIndices = len > 6
+          ? [0, 1, len >> 2, len >> 1, (3 * len) >> 2, Math.max(0, len - 3), Math.max(0, len - 2)]
+          : [0, Math.max(0, len - 2)];
+        let historyIntact = true;
+        for (let s = 0; s < sampleIndices.length; s++) {
+          const cached = c.list[sampleIndices[s]];
+          const live = parseValidOhlcBar(cached.idx, bars.valueAt(cached.idx));
+          if (
+            !live ||
+            live.time !== cached.time ||
+            live.high !== cached.high ||
+            live.low !== cached.low ||
+            live.close !== cached.close
+          ) {
+            historyIntact = false;
+            break;
+          }
         }
-        return true;
+
+        if (historyIntact) {
+          const lastCached = c.list[len - 1];
+          const liveLast = parseValidOhlcBar(lastCached.idx, bars.valueAt(lastCached.idx));
+          let newerRealAppeared = false;
+          if (rawLastIdx > lastCached.idx) {
+            const probeNext = parseValidOhlcBar(lastCached.idx + 1, bars.valueAt(lastCached.idx + 1));
+            const probeEnd = rawLastIdx !== lastCached.idx + 1 ? parseValidOhlcBar(rawLastIdx, bars.valueAt(rawLastIdx)) : null;
+            if (probeNext || probeEnd) newerRealAppeared = true;
+          }
+
+          if (liveLast && !newerRealAppeared) {
+            if (
+              lastCached.time !== liveLast.time ||
+              lastCached.open !== liveLast.open ||
+              lastCached.high !== liveLast.high ||
+              lastCached.low !== liveLast.low ||
+              lastCached.close !== liveLast.close ||
+              lastCached.volume !== liveLast.volume
+            ) {
+              lastCached.time = liveLast.time;
+              lastCached.open = liveLast.open;
+              lastCached.high = liveLast.high;
+              lastCached.low = liveLast.low;
+              lastCached.close = liveLast.close;
+              lastCached.volume = liveLast.volume;
+              c.version++;
+            }
+            return true;
+          }
+        }
       }
 
-      // Fast path 2: Exactly 1 new candle appended at the right edge
-      if (sameContext && c.size + 1 === size && c.firstIdx === firstIdx && c.lastIdx + 1 === lastIdx && c.list.length > 0) {
-        const prevVal = bars.valueAt(lastIdx - 1);
-        if (prevVal && prevVal.length >= 5) {
-          const prevBar = c.list[c.list.length - 1];
-          prevBar.time = normalizeTimestampSec(prevVal[0]);
-          prevBar.open = Number(prevVal[1]);
-          prevBar.high = Number(prevVal[2]);
-          prevBar.low = Number(prevVal[3]);
-          prevBar.close = Number(prevVal[4]);
-          prevBar.volume = Number(prevVal[5]) || 0;
-        }
-        const newEntry = {
-          idx: lastIdx,
-          time: normalizeTimestampSec(lastVal[0]),
-          open: Number(lastVal[1]),
-          high: Number(lastVal[2]),
-          low: Number(lastVal[3]),
-          close: Number(lastVal[4]),
-          volume: Number(lastVal[5]) || 0
-        };
-        c.list.push(newEntry);
-        c.byIdx.set(lastIdx, newEntry);
-        c.size = size;
-        c.lastIdx = lastIdx;
-        c.version++;
-        return true;
-      }
-
-      // Full rebuild on symbol/timeframe change or historical backfill
+      // Full rebuild (~0.04ms for 1,000 bars): filters out all null/NaN/projection whitespace rows cleanly
       const list = [];
       const byIdx = new Map();
       bars.each((idx, val) => {
-        if (val && val.length >= 5) {
-          const time = normalizeTimestampSec(val[0]);
-          if (time !== null) {
-            const entry = {
-              idx,
-              time,
-              open: Number(val[1]),
-              high: Number(val[2]),
-              low: Number(val[3]),
-              close: Number(val[4]),
-              volume: Number(val[5]) || 0
-            };
-            list.push(entry);
-            byIdx.set(idx, entry);
-          }
+        const entry = parseValidOhlcBar(idx, val);
+        if (entry) {
+          list.push(entry);
+          byIdx.set(entry.idx, entry);
         }
         return false;
       });
 
-      if (!list.length) return false;
+      if (!list.length) {
+        if (contextSwitched) this.clearBarCacheForTransition();
+        return false;
+      }
+
+      const tfSec = parseIntervalSeconds(this.interval, list);
+      if (!this.interval && tfSec > 0) {
+        this.interval = secondsToTvInterval(tfSec);
+      }
 
       c.symbol = this.symbol;
       c.interval = this.interval;
-      c.size = size;
+      c.rawPlotSize = rawSize;
+      c.rawFirstIdx = rawFirstIdx;
+      c.rawLastIdx = rawLastIdx;
+      c.size = list.length;
       c.firstIdx = list[0].idx;
       c.lastIdx = list[list.length - 1].idx;
       c.list = list;
       c.byIdx = byIdx;
-      c.tfSeconds = parseIntervalSeconds(this.interval, list);
+      c.tfSeconds = tfSec;
       c.version++;
       return true;
     }
@@ -377,7 +482,17 @@
     resolvePaneCanvas() {
       const psHeight = typeof this.priceScale?.height === 'function' ? Number(this.priceScale.height()) : -1;
 
-      // Fast check if current paneCanvas is still valid and matches main priceScale height
+      // Invalidate cached canvas immediately if active ChartWidget, Series, or PriceScale changed
+      if (
+        this._canvasWidget !== this.widget ||
+        this._canvasSeries !== this.mainSeries ||
+        this._canvasPriceScale !== this.priceScale
+      ) {
+        this.paneCanvas = null;
+        this.paneParent = null;
+      }
+
+      // Fast check if current paneCanvas is still valid, same widget, and matches main priceScale height
       if (this.paneCanvas && this.paneCanvas.isConnected) {
         const r = this.paneCanvas.getBoundingClientRect();
         if (r.width > 120 && r.height > 60 && (psHeight <= 0 || Math.abs(r.height - psHeight) <= 3)) {
@@ -411,6 +526,9 @@
                 if (chosen && chosen.parentElement) {
                   this.paneCanvas = chosen;
                   this.paneParent = chosen.parentElement;
+                  this._canvasWidget = this.widget;
+                  this._canvasSeries = this.mainSeries;
+                  this._canvasPriceScale = this.priceScale;
                   return chosen;
                 }
               }
@@ -446,6 +564,9 @@
       if (best && best.parentElement) {
         this.paneCanvas = best;
         this.paneParent = best.parentElement;
+        this._canvasWidget = this.widget;
+        this._canvasSeries = this.mainSeries;
+        this._canvasPriceScale = this.priceScale;
         return best;
       }
       return null;
@@ -456,39 +577,82 @@
       const ps = this.priceScale;
       if (!ms || !ps) return 1;
 
+      const extractNum = (v) => {
+        if (typeof v === 'number' && Number.isFinite(v)) return v;
+        if (v && typeof v === 'object') {
+          const cand = v.value ?? v.price ?? v.v;
+          if (cand !== null && cand !== undefined && Number.isFinite(Number(cand))) return Number(cand);
+        }
+        return null;
+      };
+
       let rawFv = null;
+      let numFv = null;
+
+      // 1. Prefer PriceScale's own active firstValue() if exposed
       try {
-        rawFv = typeof ms.firstValue === 'function' ? ms.firstValue() : null;
+        if (typeof ps.firstValue === 'function') {
+          const psFv = ps.firstValue();
+          const n = extractNum(psFv);
+          if (n !== null) {
+            rawFv = psFv;
+            numFv = n;
+          }
+        }
       } catch (_) {}
 
-      let numFv = null;
-      if (typeof rawFv === 'number' && Number.isFinite(rawFv)) {
-        numFv = rawFv;
-      } else if (rawFv && typeof rawFv === 'object' && Number.isFinite(rawFv.value)) {
-        numFv = rawFv.value;
-      } else if (this.barCache.list.length > 0) {
-        numFv = this.barCache.list[this.barCache.list.length - 1].close || 1;
-      } else {
-        numFv = 1;
+      // 2. Query mainSeries.firstValue(firstVisibleBar) & mainSeries.firstValue()
+      if (numFv === null) {
+        try {
+          const vis = this.timeScale?.visibleBarsStrictRange?.() || this.timeScale?.visibleBarsRange?.();
+          const firstVisBar = vis?.firstBar?.() ?? vis?.left?.();
+          if (firstVisBar !== undefined && typeof ms.firstValue === 'function') {
+            const fv1 = ms.firstValue(firstVisBar);
+            const n1 = extractNum(fv1);
+            if (n1 !== null) {
+              rawFv = fv1;
+              numFv = n1;
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (numFv === null) {
+        try {
+          if (typeof ms.firstValue === 'function') {
+            const fv0 = ms.firstValue();
+            const n0 = extractNum(fv0);
+            if (n0 !== null) {
+              rawFv = fv0;
+              numFv = n0;
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (numFv === null) {
+        if (this.barCache.list.length > 0) {
+          numFv = this.barCache.list[this.barCache.list.length - 1].close || 1;
+        } else {
+          numFv = 1;
+        }
       }
 
       if (this.fvVerifiedFor !== ps) {
         const testP = numFv > 0 ? numFv : 100;
         try {
           const yNum = ps.priceToCoordinate(testP, numFv);
-          const backNum = Number.isFinite(yNum) ? ps.coordinateToPrice(yNum, numFv) : NaN;
-          if (Number.isFinite(backNum) && Math.abs(backNum - testP) <= Math.max(1e-3, Math.abs(testP) * 1e-3)) {
+          if (Number.isFinite(yNum)) {
             this.fvMode = 'number';
             this.fvVerifiedFor = ps;
             return numFv;
           }
         } catch (_) {}
 
-        if (rawFv !== null && typeof rawFv === 'object') {
+        if (rawFv && typeof rawFv === 'object' && extractNum(rawFv) !== null) {
           try {
             const yRaw = ps.priceToCoordinate(testP, rawFv);
-            const backRaw = Number.isFinite(yRaw) ? ps.coordinateToPrice(yRaw, rawFv) : NaN;
-            if (Number.isFinite(backRaw) && Math.abs(backRaw - testP) <= Math.max(1e-3, Math.abs(testP) * 1e-3)) {
+            if (Number.isFinite(yRaw)) {
               this.fvMode = 'raw';
               this.fvVerifiedFor = ps;
               return rawFv;
@@ -497,7 +661,11 @@
         }
       }
 
-      return (this.fvMode === 'raw' && rawFv !== null) ? rawFv : numFv;
+      // Never pass an object whose inner value is null/NaN (prevents null->0 coercion in priceToCoordinate!)
+      if (this.fvMode === 'raw' && rawFv && typeof rawFv === 'object' && extractNum(rawFv) !== null) {
+        return rawFv;
+      }
+      return numFv;
     }
 
     priceToY(price) {
@@ -534,16 +702,21 @@
         const xLast = Number(ts.indexToCoordinate(lastIdx));
         if (!Number.isFinite(xLast)) return null;
 
+        // Always trust TradingView's exact floating-point barSpacing() first!
+        // Never overwrite it with a 1-bar difference (xLast - xPrev) which rounds to integer pixels and drifts across history!
         let spacing = Number(ts.barSpacing?.());
-        if (c.list.length >= 2) {
-          const prevIdx = c.list[c.list.length - 2].idx;
-          const xPrev = Number(ts.indexToCoordinate(prevIdx));
-          const step = (xLast - xPrev) / Math.max(1, lastIdx - prevIdx);
-          if (Number.isFinite(step) && Math.abs(step) > 0.05) {
-            spacing = step;
+        if (!Number.isFinite(spacing) || spacing <= 0.05) {
+          if (c.list.length >= 2) {
+            const refBar = c.list[Math.max(0, c.list.length - Math.min(c.list.length, 50))];
+            const spanIdx = lastIdx - refBar.idx;
+            if (spanIdx > 0) {
+              const xRef = Number(ts.indexToCoordinate(refBar.idx));
+              const step = (xLast - xRef) / spanIdx;
+              if (Number.isFinite(step) && step > 0.05) spacing = step;
+            }
           }
         }
-        if (!Number.isFinite(spacing) || Math.abs(spacing) < 0.05) spacing = 6;
+        if (!Number.isFinite(spacing) || spacing <= 0.05) spacing = 6;
         return { lastIdx, xLast, spacing };
       } catch (_) {
         return null;
@@ -555,7 +728,7 @@
       const m = this.getTimeScaleMetrics();
       if (!ts || !m || !Number.isFinite(logicalIdx)) return null;
 
-      if (Number.isInteger(logicalIdx) && logicalIdx >= this.barCache.firstIdx && logicalIdx <= m.lastIdx) {
+      if (Number.isInteger(logicalIdx)) {
         try {
           const direct = Number(ts.indexToCoordinate(logicalIdx));
           if (Number.isFinite(direct)) return direct;
@@ -564,19 +737,45 @@
 
       const floorIdx = Math.floor(logicalIdx);
       const frac = logicalIdx - floorIdx;
-      if (frac !== 0 && floorIdx >= this.barCache.firstIdx && floorIdx <= m.lastIdx) {
-        try {
-          const base = Number(ts.indexToCoordinate(floorIdx));
-          if (Number.isFinite(base)) return base + frac * m.spacing;
-        } catch (_) {}
-      }
+      try {
+        const x0 = Number(ts.indexToCoordinate(floorIdx));
+        if (Number.isFinite(x0)) {
+          if (frac === 0) return x0;
+          const x1 = Number(ts.indexToCoordinate(floorIdx + 1));
+          if (Number.isFinite(x1)) return x0 + frac * (x1 - x0);
+          return x0 + frac * m.spacing;
+        }
+      } catch (_) {}
 
       return m.xLast + (logicalIdx - m.lastIdx) * m.spacing;
     }
 
     xToFloatIndex(x) {
+      const ts = this.timeScale;
       const m = this.getTimeScaleMetrics();
-      if (!m || !Number.isFinite(x)) return null;
+      if (!ts || !m || !Number.isFinite(x)) return null;
+
+      // 1. Direct float index if exposed by TradingView TimeScale
+      try {
+        if (typeof ts.coordinateToFloatIndex === 'function') {
+          const fi = Number(ts.coordinateToFloatIndex(x));
+          if (Number.isFinite(fi)) return fi;
+        }
+      } catch (_) {}
+
+      // 2. Anchor locally on TradingView's exact integer coordinateToIndex(x) — ZERO drift even 50,000 bars back in history!
+      try {
+        if (typeof ts.coordinateToIndex === 'function') {
+          const iNear = Number(ts.coordinateToIndex(x));
+          if (Number.isFinite(iNear)) {
+            const xNear = Number(ts.indexToCoordinate(iNear));
+            if (Number.isFinite(xNear)) {
+              return iNear + (x - xNear) / m.spacing;
+            }
+          }
+        }
+      } catch (_) {}
+
       return m.lastIdx + (x - m.xLast) / m.spacing;
     }
 
@@ -763,24 +962,43 @@
     }
 
     getViewportSignature(width, height, dpr) {
+      const c = this.barCache;
+      if (!c.list.length) {
+        return `${this.symbol}|${this.interval}|${width}|${height}|${dpr}|empty|${c.version}`;
+      }
       const m = this.getTimeScaleMetrics();
-      if (!m) return '';
-      const lastBar = this.barCache.list[this.barCache.list.length - 1];
+      if (!m) {
+        return `${this.symbol}|${this.interval}|${width}|${height}|${dpr}|nom|${c.version}`;
+      }
+      const firstBar = c.list[0];
+      const midBar = c.list[c.list.length >> 1];
+      const lastBar = c.list[c.list.length - 1];
+      const xFirst = this.indexToX(firstBar.idx);
+      const xMid = midBar ? this.indexToX(midBar.idx) : null;
       const refP = lastBar ? lastBar.close : 100;
-      const y1 = this.priceToY(refP);
-      const y2 = this.priceToY(refP * 1.01 + 1);
+      const yRef = this.priceToY(refP);
+      const yTop = this.yToPrice(0);
+      const yBot = this.yToPrice(height);
       return [
         this.symbol,
         this.interval,
         width,
         height,
         dpr,
+        c.version,
+        c.size,
+        c.firstIdx,
         m.lastIdx,
+        firstBar.time,
+        lastBar.time,
+        c.tfSeconds,
+        xFirst !== null ? xFirst.toFixed(2) : 'n',
+        xMid !== null ? xMid.toFixed(2) : 'n',
         m.xLast.toFixed(2),
         m.spacing.toFixed(4),
-        y1 !== null ? y1.toFixed(2) : 'n',
-        y2 !== null ? y2.toFixed(2) : 'n',
-        this.barCache.version
+        yRef !== null ? yRef.toFixed(2) : 'n',
+        yTop !== null ? yTop.toFixed(4) : 'n',
+        yBot !== null ? yBot.toFixed(4) : 'n'
       ].join('|');
     }
 

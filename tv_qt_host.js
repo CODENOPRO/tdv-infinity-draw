@@ -245,13 +245,25 @@
           const list = self.adapter.barCache.list;
           if (!list.length || !Number.isFinite(x)) return null;
           const tvFloat = self.adapter.xToFloatIndex(x);
-          if (tvFloat === null) return null;
+          if (tvFloat === null || !Number.isFinite(tvFloat)) return null;
           const firstTv = list[0].idx;
-          const lastTv = list[list.length - 1].idx;
           const lastZero = list.length - 1;
-          if (tvFloat < firstTv) return tvFloat - firstTv;
-          if (tvFloat > lastTv) return lastZero + (tvFloat - lastTv);
-          return tvFloat - firstTv;
+          const lastTv = list[lastZero].idx;
+          if (tvFloat <= firstTv) return tvFloat - firstTv;
+          if (tvFloat >= lastTv) return lastZero + (tvFloat - lastTv);
+
+          // Exact binary search on list[k].idx — immune to sparse/gapped TimeScale indices from multi-symbol or projection indicators!
+          let lo = 0, hi = lastZero;
+          while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1;
+            if (list[mid].idx <= tvFloat) lo = mid;
+            else hi = mid - 1;
+          }
+          if (lo >= lastZero) return lastZero;
+          const idx0 = list[lo].idx;
+          const idx1 = list[lo + 1].idx;
+          const span = idx1 - idx0;
+          return span > 0 ? lo + (tvFloat - idx0) / span : lo;
         },
         timeToCoordinate(time) {
           return self.adapter.timeToX(time);
@@ -353,8 +365,11 @@
       return this.chart.timeScale().timeToCoordinate(time);
     }
 
-    // TradingView-grade 2D multi-bar OHLC magnet (snaps immediately across nearby visible candles & latest candle edge)
+    // TradingView-grade 2D multi-bar OHLC magnet (exact sparse-index lookup, full wick/body candle touch, zero mid-air ghosts)
     snapToBar(time, price, mode = 'weak', pixel = null) {
+      if (!this.bars?.length) {
+        this.adapter.refreshBinding();
+      }
       const bars = this.bars;
       if (!bars?.length || !Number.isFinite(price)) return { time, price, snapped: false };
       const ts = this.chart?.timeScale?.();
@@ -364,14 +379,24 @@
         : (Number.isFinite(time) ? ts?.logicalToCoordinate?.(DrawingModel.logicalIndex(this, time)) : null);
       if (!Number.isFinite(x) || !Number.isFinite(y)) return { time, price, snapped: false };
 
-      const barSpacing = Math.max(1, Number(ts?.options?.()?.barSpacing) || 8);
+      const plotW = this.plotRight || 854;
+      const plotH = this.plotBottom || 742;
+      const barSpacing = Math.max(0.5, Number(ts?.options?.()?.barSpacing) || 8);
       const rawLogical = ts?.coordinateToLogical?.(x);
       const lastIdx = bars.length - 1;
-      const lastX = ts?.logicalToCoordinate?.(lastIdx);
+      const firstX = this.adapter.indexToX(bars[0].idx);
+      const lastX = this.adapter.indexToX(bars[lastIdx].idx);
 
-      const WEAK_RADIUS = pixel ? 28 : 12;
-      const maxFuturePx = mode === 'weak' ? WEAK_RADIUS : Math.max(48, barSpacing * 2.5);
-      if (Number.isFinite(lastX) && x > lastX + maxFuturePx) {
+      // 44px radius matches TradingView Weak Magnet reach + full wick/body touch on tall expansion candles
+      const WEAK_RADIUS = pixel ? 44 : 18;
+      const STRONG_MAX_DX = Math.max(36, barSpacing * 1.75);
+      const maxEdgePx = mode === 'weak' ? WEAK_RADIUS : STRONG_MAX_DX;
+
+      // Never snap across empty future whitespace (e.g. Quarter Sequence projection boxes) or unloaded left history
+      if (Number.isFinite(lastX) && x > lastX + maxEdgePx) {
+        return { time, price, snapped: false };
+      }
+      if (Number.isFinite(firstX) && x < firstX - maxEdgePx) {
         return { time, price, snapped: false };
       }
 
@@ -390,9 +415,9 @@
         return { time, price, snapped: false };
       }
 
-      const searchSpan = mode === 'weak'
-        ? Math.min(60, Math.ceil(WEAK_RADIUS / barSpacing) + 2)
-        : 2;
+      const maxHorizPx = mode === 'weak' ? WEAK_RADIUS : STRONG_MAX_DX;
+      const touchHalfW = Math.max(14, barSpacing * 0.85);
+      const searchSpan = Math.min(80, Math.ceil(maxHorizPx / barSpacing) + 3);
       const startIdx = Math.max(0, centerIdx - searchSpan);
       const endIdx = Math.min(lastIdx, centerIdx + searchSpan);
 
@@ -404,23 +429,36 @@
 
       for (let i = startIdx; i <= endIdx; i++) {
         const b = bars[i];
-        const bx = ts?.logicalToCoordinate?.(i);
+        if (!b || !Number.isFinite(b.time) || !Number.isFinite(b.high) || !Number.isFinite(b.low)) continue;
+        const bx = this.adapter.indexToX(b.idx);
         if (!Number.isFinite(bx)) continue;
+        // Candidate candle must be on-screen and within horizontal snap reach (prevents snapping across empty session/data gaps!)
+        if (bx < -WEAK_RADIUS || bx > plotW + WEAK_RADIUS) continue;
         const dx = Math.abs(bx - x);
-        if (mode === 'weak' && dx > WEAK_RADIUS) continue;
-        if (mode !== 'weak' && i !== centerIdx && dx > barSpacing * 0.55) continue;
+        if (dx > maxHorizPx) continue;
+        if (mode !== 'weak' && i !== centerIdx && dx > Math.max(10, barSpacing * 0.65)) continue;
+
+        const yHi = this.series.priceToCoordinate(b.high);
+        const yLo = this.series.priceToCoordinate(b.low);
+        const minBarY = (Number.isFinite(yHi) && Number.isFinite(yLo)) ? Math.min(yHi, yLo) : null;
+        const maxBarY = (Number.isFinite(yHi) && Number.isFinite(yLo)) ? Math.max(yHi, yLo) : null;
+        // Direct candle touch: cursor is horizontally on this candle and vertically within its [High..Low] +/- WEAK_RADIUS
+        // Eliminates dead zones along 200-500px tall impulse wicks/bodies while still releasing cleanly in empty space!
+        const touchingCandle = minBarY !== null && dx <= touchHalfW && y >= minBarY - WEAK_RADIUS && y <= maxBarY + WEAK_RADIUS;
 
         const ohlc = [b.high, b.low, b.open, b.close];
         for (let k = 0; k < 4; k++) {
           const cand = ohlc[k];
           if (!Number.isFinite(cand)) continue;
-          const cy = this.series.priceToCoordinate(cand);
+          const cy = k === 0 ? yHi : (k === 1 ? yLo : this.series.priceToCoordinate(cand));
           if (!Number.isFinite(cy)) continue;
+          if (mode === 'weak' && !touchingCandle && (cy < -WEAK_RADIUS || cy > plotH + WEAK_RADIUS)) continue;
           const dy = Math.abs(cy - y);
           if (mode === 'weak') {
             const dist2d = Math.hypot(dx, dy);
-            if (dist2d <= WEAK_RADIUS) {
-              const score = dist2d + dx * 0.06;
+            if (dist2d <= WEAK_RADIUS || touchingCandle) {
+              // Strongly prefer points directly within WEAK_RADIUS; if touching middle of a giant candle, snap to nearest OHLC of that candle
+              const score = (dist2d <= WEAK_RADIUS ? dist2d : WEAK_RADIUS + dy * 0.85) + dx * 0.12;
               if (score < bestScore) {
                 bestScore = score;
                 bestBar = b;
@@ -442,7 +480,9 @@
         }
       }
 
-      if (!bestBar) return { time, price, snapped: false };
+      if (!bestBar || !Number.isFinite(bestX) || !Number.isFinite(bestY)) {
+        return { time, price, snapped: false };
+      }
       return { time: bestBar.time, price: bestPrice, snapped: true, x: bestX, y: bestY };
     }
 
@@ -480,7 +520,7 @@
       };
 
       try {
-        if (!this.drawingsHidden) {
+        if (!this.drawingsHidden && this.bars && this.bars.length > 0) {
           if (Array.isArray(this.drawings) && this.drawings.length) {
             const preview = this.drawingPreview;
             for (let i = 0; i < this.drawings.length; i++) {
@@ -495,57 +535,69 @@
             DrawingModel.draw(ctx, this, this._hoverGhost, 'all');
             ctx.restore();
           }
-          if (this._magnetSnap && Number.isFinite(this._magnetSnap.x) && Number.isFinite(this._magnetSnap.y)) {
+          if (this._magnetSnap && Number.isFinite(this._magnetSnap.time) && Number.isFinite(this._magnetSnap.price)) {
             const ms = this._magnetSnap;
-            const dark = isHexDark(getActualChartBgHex(this.adapter));
-            const hairW = Math.max(1, Math.floor(dpr)) / dpr;
-            const sx = (Math.floor(ms.x * dpr + 1e-5) + 0.5) / dpr;
-            const sy = (Math.floor(ms.y * dpr + 1e-5) + 0.5) / dpr;
+            // Dynamically re-project (time, price) -> (x, y) on every frame so zoom/pan NEVER leaves a frozen anchor in mid-air!
+            const livePt = DrawingModel.point(this, { time: ms.time, price: ms.price });
+            if (
+              livePt &&
+              Number.isFinite(livePt.x) &&
+              Number.isFinite(livePt.y) &&
+              livePt.x >= -4 &&
+              livePt.x <= cssW + 4 &&
+              livePt.y >= -4 &&
+              livePt.y <= cssH + 4
+            ) {
+              const dark = isHexDark(getActualChartBgHex(this.adapter));
+              const hairW = Math.max(1, Math.floor(dpr)) / dpr;
+              const sx = (Math.floor(livePt.x * dpr + 1e-5) + 0.5) / dpr;
+              const sy = (Math.floor(livePt.y * dpr + 1e-5) + 0.5) / dpr;
 
-            ctx.save();
-            // Crisp 1-physical-pixel snapped magnet crosshair guides
-            ctx.lineWidth = hairW;
-            ctx.strokeStyle = dark ? 'rgba(82, 140, 255, 0.48)' : 'rgba(41, 98, 255, 0.44)';
-            ctx.setLineDash([4, 4]);
-            ctx.beginPath();
-            ctx.moveTo(0, sy);
-            ctx.lineTo(cssW, sy);
-            ctx.moveTo(sx, 0);
-            ctx.lineTo(sx, cssH);
-            ctx.stroke();
-
-            // Subtle pull tether when cursor is offset from snapped OHLC point
-            if (Number.isFinite(ms.rawX) && Number.isFinite(ms.rawY) && Math.hypot(sx - ms.rawX, sy - ms.rawY) > 5) {
-              ctx.strokeStyle = dark ? 'rgba(82, 140, 255, 0.35)' : 'rgba(41, 98, 255, 0.32)';
-              ctx.setLineDash([2, 2]);
+              ctx.save();
+              // Crisp 1-physical-pixel snapped magnet crosshair guides
+              ctx.lineWidth = hairW;
+              ctx.strokeStyle = dark ? 'rgba(82, 140, 255, 0.48)' : 'rgba(41, 98, 255, 0.44)';
+              ctx.setLineDash([4, 4]);
               ctx.beginPath();
-              ctx.moveTo(ms.rawX, ms.rawY);
-              ctx.lineTo(sx, sy);
+              ctx.moveTo(0, sy);
+              ctx.lineTo(cssW, sy);
+              ctx.moveTo(sx, 0);
+              ctx.lineTo(sx, cssH);
               ctx.stroke();
+
+              // Subtle pull tether when cursor is offset from snapped OHLC point
+              if (Number.isFinite(ms.rawX) && Number.isFinite(ms.rawY) && Math.hypot(sx - ms.rawX, sy - ms.rawY) > 5) {
+                ctx.strokeStyle = dark ? 'rgba(82, 140, 255, 0.35)' : 'rgba(41, 98, 255, 0.32)';
+                ctx.setLineDash([2, 2]);
+                ctx.beginPath();
+                ctx.moveTo(ms.rawX, ms.rawY);
+                ctx.lineTo(sx, sy);
+                ctx.stroke();
+              }
+
+              // TradingView-style magnet anchor ring locked on the exact OHLC wick/body point
+              ctx.setLineDash([]);
+              ctx.beginPath();
+              ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+              ctx.strokeStyle = dark ? 'rgba(19, 23, 34, 0.9)' : 'rgba(255, 255, 255, 0.95)';
+              ctx.lineWidth = 2.4 / dpr * Math.max(1, Math.round(dpr));
+              ctx.stroke();
+
+              ctx.beginPath();
+              ctx.arc(sx, sy, 4.5, 0, Math.PI * 2);
+              ctx.strokeStyle = '#2962ff';
+              ctx.lineWidth = Math.max(1, Math.round(1.5 * dpr)) / dpr;
+              ctx.stroke();
+
+              ctx.beginPath();
+              ctx.arc(sx, sy, 1.6, 0, Math.PI * 2);
+              ctx.fillStyle = '#2962ff';
+              ctx.fill();
+              ctx.restore();
             }
-
-            // TradingView-style magnet anchor ring locked on the exact OHLC wick/body point
-            ctx.setLineDash([]);
-            ctx.beginPath();
-            ctx.arc(sx, sy, 5, 0, Math.PI * 2);
-            ctx.strokeStyle = dark ? 'rgba(19, 23, 34, 0.9)' : 'rgba(255, 255, 255, 0.95)';
-            ctx.lineWidth = 2.4 / dpr * Math.max(1, Math.round(dpr));
-            ctx.stroke();
-
-            ctx.beginPath();
-            ctx.arc(sx, sy, 4.5, 0, Math.PI * 2);
-            ctx.strokeStyle = '#2962ff';
-            ctx.lineWidth = Math.max(1, Math.round(1.5 * dpr)) / dpr;
-            ctx.stroke();
-
-            ctx.beginPath();
-            ctx.arc(sx, sy, 1.6, 0, Math.PI * 2);
-            ctx.fillStyle = '#2962ff';
-            ctx.fill();
-            ctx.restore();
           }
+          window.drawingMgr?.editor?.renderHandles(this, ctx);
         }
-        window.drawingMgr?.editor?.renderHandles(this, ctx);
       } finally {
         this._drawingFrameActive = false;
         this._drawFrame = null;
@@ -694,7 +746,7 @@
 
     let latestUpdateState = {
       configured: true,
-      localVersion: window.__TVP_OTA_VERSION__ || '2.0.3',
+      localVersion: window.__TVP_OTA_VERSION__ || '2.0.4',
       remoteVersion: null,
       hasUpdate: false,
       canSilentOta: false,
@@ -1633,6 +1685,15 @@
 
   const TWO_POINT_TOOLS = new Set(['line', 'ray', 'box', 'fib', 'volume_profile', 'curve']);
   let lastPanePointerEvent = null;
+  let lastQuickSyncAt = 0;
+
+  function ensureFreshAdapterSync() {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (!adapter.barCache.list.length || now - lastQuickSyncAt > 28) {
+      lastQuickSyncAt = now;
+      adapter.refreshBinding();
+    }
+  }
 
   function clearLiveMagnetOverlay() {
     if (chartShim._magnetSnap || chartShim._hoverGhost) {
@@ -1642,9 +1703,10 @@
     }
   }
 
-  function updateLiveMagnetOverlay(ev) {
+  function updateLiveMagnetOverlay(ev, skipRender = false) {
     if (!ev || !chartShim.container || chartShim.drawingsHidden) {
-      clearLiveMagnetOverlay();
+      if (!skipRender) clearLiveMagnetOverlay();
+      else { chartShim._magnetSnap = null; chartShim._hoverGhost = null; }
       return;
     }
     const tool = drawing.activeTool || 'crosshair';
@@ -1663,22 +1725,28 @@
     const creatingTool = !drawing.drawingsLocked && tool !== 'crosshair' && tool !== 'brush';
 
     if (!creatingTool && !draggingEndpoint && !measuring && !shiftMeasureReady) {
-      clearLiveMagnetOverlay();
+      if (!skipRender) clearLiveMagnetOverlay();
+      else { chartShim._magnetSnap = null; chartShim._hoverGhost = null; }
       return;
     }
 
+    if (!skipRender) ensureFreshAdapterSync();
+
+    // Use the exact same container rect origin as DrawingManager.resolvePoint & snapPoint (0.00px discrepancy)
     const rect = chartShim.container.getBoundingClientRect();
     const rawX = ev.clientX - rect.left;
     const rawY = ev.clientY - rect.top;
     if (rawX < 0 || rawY < 0 || rawX >= chartShim.plotRight || rawY >= chartShim.plotBottom) {
-      clearLiveMagnetOverlay();
+      if (!skipRender) clearLiveMagnetOverlay();
+      else { chartShim._magnetSnap = null; chartShim._hoverGhost = null; }
       return;
     }
 
     const rawTime = chartShim.coordinateToTime(rawX);
     const rawPrice = chartShim.coordinateToPrice(rawY);
     if (!Number.isFinite(rawPrice)) {
-      clearLiveMagnetOverlay();
+      if (!skipRender) clearLiveMagnetOverlay();
+      else { chartShim._magnetSnap = null; chartShim._hoverGhost = null; }
       return;
     }
 
@@ -1712,14 +1780,14 @@
     const prevS = chartShim._magnetSnap;
     const prevG = chartShim._hoverGhost;
     const snapChanged = Boolean(prevS) !== Boolean(nextSnap) ||
-      (prevS && nextSnap && (prevS.x !== nextSnap.x || prevS.y !== nextSnap.y || Math.abs(prevS.rawX - nextSnap.rawX) > 0.5 || Math.abs(prevS.rawY - nextSnap.rawY) > 0.5));
+      (prevS && nextSnap && (prevS.time !== nextSnap.time || prevS.price !== nextSnap.price || Math.abs(prevS.rawX - nextSnap.rawX) > 0.5 || Math.abs(prevS.rawY - nextSnap.rawY) > 0.5));
     const ghostChanged = Boolean(prevG) !== Boolean(nextGhost) ||
       (prevG && nextGhost && (prevG.type !== nextGhost.type || prevG.p1.time !== nextGhost.p1.time || prevG.p1.price !== nextGhost.p1.price));
 
     if (snapChanged || ghostChanged) {
       chartShim._magnetSnap = nextSnap;
       chartShim._hoverGhost = nextGhost;
-      chartShim.renderDrawings();
+      if (!skipRender) chartShim.renderDrawings();
     }
   }
 
@@ -1821,6 +1889,7 @@
       e.stopPropagation();
       e.stopImmediatePropagation();
       suppressNextNativeClick = true;
+      ensureFreshAdapterSync();
 
       let startedStep1 = false;
       if (TWO_POINT_TOOLS.has(tool) && !drawing.drawingState) {
@@ -1941,6 +2010,12 @@
         }
 
         const rect = paneCanvas.getBoundingClientRect();
+        const parentRect = paneParent.getBoundingClientRect();
+        const offL = Math.round(rect.left - parentRect.left);
+        const offT = Math.round(rect.top - parentRect.top);
+        if (chartShim.overlayCanvas.style.left !== offL + 'px') chartShim.overlayCanvas.style.left = offL + 'px';
+        if (chartShim.overlayCanvas.style.top !== offT + 'px') chartShim.overlayCanvas.style.top = offT + 'px';
+
         chartShim._cachedRect = rect;
         const cssW = Math.round(rect.width);
         const cssH = Math.round(rect.height);
@@ -1958,12 +2033,20 @@
             chartShim._dirty = true;
           }
 
-          chartShim.currentTimeframe = tvIntervalToQtTimeframe(adapter.interval);
+          const nextTf = tvIntervalToQtTimeframe(adapter.interval);
+          if (nextTf !== chartShim.currentTimeframe) {
+            chartShim.currentTimeframe = nextTf;
+            chartShim._magnetSnap = null;
+            chartShim._hoverGhost = null;
+            chartShim._dirty = true;
+          }
 
           if (adapter.symbol && adapter.symbol !== chartShim.symbol) {
             drawing.editor?.closeInline?.(false);
             drawing.editor?.clear?.();
             drawing.drawingState = null;
+            chartShim._magnetSnap = null;
+            chartShim._hoverGhost = null;
             chartShim.symbol = adapter.symbol;
             drawing.loadDrawings(chartShim);
             chartShim._dirty = true;
@@ -1971,7 +2054,14 @@
 
           const vpSig = adapter.getViewportSignature(cssW, cssH, dpr);
           if (chartShim._dirty || vpSig !== lastPaintSig) {
+            const vpChanged = vpSig !== lastPaintSig;
             lastPaintSig = vpSig;
+            if (vpChanged && lastPanePointerEvent) {
+              updateLiveMagnetOverlay(lastPanePointerEvent, true);
+              if (drawing.drawingState && drawing.drawingState.chart === chartShim && !drawing.drawingsLocked) {
+                drawing.updatePreview(chartShim, lastPanePointerEvent.clientX, lastPanePointerEvent.clientY, lastPanePointerEvent);
+              }
+            }
             chartShim.paintNow();
           }
         }
