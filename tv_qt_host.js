@@ -109,6 +109,33 @@
 
   // Apply exact QT-Quan Tai Bay dock/panel theme variables onto <qt-html>
   const THEME_KEY = 'terminal_dock_theme_v1';
+  const DOCK_SCALE_KEY = 'terminal_dock_scale_v1';
+  const DOCK_BOTTOM_KEY = 'terminal_dock_bottom_v1';
+  const DEFAULT_DOCK_SCALE = 78; // 78% compact default so dock fits cleanly without crowding
+  const DEFAULT_DOCK_BOTTOM = 3; // 3px sits inside TradingView's bottom footer strip below the Time Axis
+
+  function clampDockScale(v) {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.max(45, Math.min(125, Math.round(n))) : DEFAULT_DOCK_SCALE;
+  }
+
+  function clampDockBottom(v) {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? Math.max(0, Math.min(160, Math.round(n))) : DEFAULT_DOCK_BOTTOM;
+  }
+
+  function applyDockLayout(scalePct, bottomPx, persist = false) {
+    const s = clampDockScale(scalePct);
+    const b = clampDockBottom(bottomPx);
+    qtHtml.style.setProperty('--toolbar-scale', (s / 100).toFixed(2));
+    qtHtml.style.setProperty('--dock-bottom', `${b}px`);
+    if (persist) {
+      Workspace.write(DOCK_SCALE_KEY, s);
+      Workspace.write(DOCK_BOTTOM_KEY, b);
+    }
+    return { scale: s, bottom: b };
+  }
+
   function applyQtTheme(themeId, persist = false) {
     const themes = window.TerminalThemes || [];
     const fallbackId = detectTradingViewDark() ? 'dark' : 'light';
@@ -125,6 +152,11 @@
 
   const savedTheme = Workspace.read(THEME_KEY, null);
   applyQtTheme(savedTheme || (detectTradingViewDark() ? 'dark' : 'light'), false);
+  applyDockLayout(
+    Workspace.read(DOCK_SCALE_KEY, DEFAULT_DOCK_SCALE),
+    Workspace.read(DOCK_BOTTOM_KEY, DEFAULT_DOCK_BOTTOM),
+    false
+  );
 
   // Sync shield CSS attribute on <html> when toggled
   function syncAdShieldHtmlAttr() {
@@ -650,7 +682,7 @@
 
     let latestUpdateState = {
       configured: true,
-      localVersion: '2.0.1',
+      localVersion: '2.0.2',
       remoteVersion: null,
       hasUpdate: false,
       dismissedVersion: '',
@@ -856,10 +888,19 @@
     qtBody.appendChild(fileInput);
 
     const hubMenu = document.createElement('div');
-    hubMenu.className = 'chart-context-menu';
+    hubMenu.className = 'chart-context-menu qt-hub-menu';
     hubMenu.hidden = true;
     hubMenu.setAttribute('role', 'menu');
     qtBody.appendChild(hubMenu);
+
+    const positionHubMenu = () => {
+      if (hubMenu.hidden) return;
+      const r = hubBtn.getBoundingClientRect();
+      const mw = hubMenu.offsetWidth || 268;
+      const mh = hubMenu.offsetHeight || 310;
+      hubMenu.style.left = Math.max(8, Math.min(window.innerWidth - mw - 8, r.right - mw)) + 'px';
+      hubMenu.style.top = Math.max(8, Math.min(window.innerHeight - mh - 8, r.top - mh - 12)) + 'px';
+    };
 
     const closeHub = () => { hubMenu.hidden = true; hubBtn.classList.remove('active'); };
     const renderHub = () => {
@@ -884,6 +925,58 @@
         b.onclick = (ev) => { ev.stopPropagation(); onClick(); };
         hubMenu.appendChild(b);
       };
+      const addSliderRow = (labelText, min, max, initialVal, unit, defaultVal, onChange) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'qt-hub-slider-row';
+        wrap.title = 'Nháy đúp để khôi phục mặc định';
+        const head = document.createElement('div');
+        head.className = 'qt-hub-slider-head';
+        const lbl = document.createElement('span');
+        lbl.className = 'qt-hub-slider-lbl';
+        lbl.textContent = labelText;
+        const out = document.createElement('output');
+        out.className = 'qt-hub-slider-val';
+        out.textContent = `${initialVal}${unit}`;
+        head.append(lbl, out);
+
+        const input = document.createElement('input');
+        input.type = 'range';
+        input.className = 'qt-hub-range';
+        input.min = String(min);
+        input.max = String(max);
+        input.step = '1';
+        input.value = String(initialVal);
+        const syncPct = (v) => {
+          const pct = Math.max(0, Math.min(100, ((v - min) / Math.max(1, max - min)) * 100));
+          input.style.setProperty('--hub-range-pct', `${pct}%`);
+        };
+        syncPct(initialVal);
+
+        input.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+        input.addEventListener('click', (ev) => ev.stopPropagation());
+        input.addEventListener('input', () => {
+          const v = Number(input.value);
+          out.textContent = `${v}${unit}`;
+          syncPct(v);
+          onChange(v, false);
+        });
+        input.addEventListener('change', () => {
+          const v = Number(input.value);
+          onChange(v, true);
+          positionHubMenu();
+        });
+        wrap.addEventListener('dblclick', (ev) => {
+          ev.stopPropagation();
+          input.value = String(defaultVal);
+          out.textContent = `${defaultVal}${unit}`;
+          syncPct(defaultVal);
+          onChange(defaultVal, true);
+          positionHubMenu();
+        });
+
+        wrap.append(head, input);
+        hubMenu.appendChild(wrap);
+      };
       const addDiv = () => {
         const d = document.createElement('div');
         d.className = 'chart-context-divider';
@@ -905,6 +998,29 @@
           () => { closeHub(); openUpdateModal(); }
         );
       }
+      addDiv();
+
+      let curScale = clampDockScale(Workspace.read(DOCK_SCALE_KEY, DEFAULT_DOCK_SCALE));
+      let curBottom = clampDockBottom(Workspace.read(DOCK_BOTTOM_KEY, DEFAULT_DOCK_BOTTOM));
+
+      addSliderRow('Kích thước thanh công cụ', 45, 125, curScale, '%', DEFAULT_DOCK_SCALE, (val, commit) => {
+        curScale = val;
+        applyDockLayout(curScale, curBottom, commit);
+        invalidate();
+      });
+      addSliderRow('Vị trí cao / thấp (tránh trục giờ)', 0, 140, curBottom, 'px', DEFAULT_DOCK_BOTTOM, (val, commit) => {
+        curBottom = val;
+        applyDockLayout(curScale, curBottom, commit);
+        invalidate();
+      });
+      const isPinned = pin.getAttribute('aria-pressed') === 'true';
+      addRow('Tự ẩn khi rời chuột', isPinned ? 'OFF' : 'ON', () => {
+        const nextPinned = !isPinned;
+        pin.setAttribute('aria-pressed', String(nextPinned));
+        Workspace.write(pinKey, nextPinned);
+        renderHub();
+      });
+
       addDiv();
       addRow('Ad & Upgrade Shield', `${st.adShieldEnabled ? 'ON' : 'OFF'} (${st.blockedCount})`, () => {
         shield?.setAdShield(!st.adShieldEnabled);
@@ -947,11 +1063,7 @@
       renderHub();
       hubMenu.hidden = false;
       hubBtn.classList.add('active');
-      const r = hubBtn.getBoundingClientRect();
-      const mw = hubMenu.offsetWidth || 250;
-      const mh = hubMenu.offsetHeight || 220;
-      hubMenu.style.left = Math.max(8, Math.min(window.innerWidth - mw - 8, r.right - mw)) + 'px';
-      hubMenu.style.top = Math.max(8, r.top - mh - 12) + 'px';
+      positionHubMenu();
     });
 
     fileInput.addEventListener('change', async (e) => {
@@ -1261,6 +1373,11 @@
     if (Workspace._hydrateFromExtension(entries)) {
       const savedT = Workspace.read(THEME_KEY, null);
       if (savedT) applyQtTheme(savedT, false);
+      applyDockLayout(
+        Workspace.read(DOCK_SCALE_KEY, DEFAULT_DOCK_SCALE),
+        Workspace.read(DOCK_BOTTOM_KEY, DEFAULT_DOCK_BOTTOM),
+        false
+      );
       drawing.updateMagnetButtons();
       if (chartShim.symbol) drawing.loadDrawings(chartShim);
     }

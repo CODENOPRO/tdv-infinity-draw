@@ -11434,9 +11434,15 @@ qt-html.qt-root[hidden] {
 qt-html.qt-root {
   --font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --dock-bottom: 34px;
-  --toolbar-scale: 1;
+  --dock-bottom: 3px;
+  --toolbar-scale: 0.78;
   --toolbar-opacity: 1;
+}
+qt-html.qt-root qt-body:has(.qt-hub-menu:not([hidden])) .edge-drawing-dock > #left-sidebar {
+  translate: 0 0 !important;
+  scale: var(--toolbar-scale, 0.78) !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
 }
 qt-html.qt-root .edge-drawing-dock {
   z-index: 2147483050 !important;
@@ -11623,4 +11629,68 @@ qt-html.qt-root .qt-upd-link-btn {
   padding: 7px 14px;
   font-size: 13px;
   font-weight: 500;
+}
+/* === Hub Menu Dock Scale & Vertical Offset Sliders === */
+qt-html.qt-root .qt-hub-menu {
+  min-width: 264px !important;
+}
+qt-html.qt-root .qt-hub-slider-row {
+  padding: 7px 12px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  user-select: none;
+}
+qt-html.qt-root .qt-hub-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+qt-html.qt-root .qt-hub-slider-lbl {
+  color: var(--text, #e5e7eb);
+  opacity: 0.92;
+}
+qt-html.qt-root .qt-hub-slider-val {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(128, 128, 128, 0.16);
+  color: var(--text, #e5e7eb);
+}
+qt-html.qt-root .qt-hub-range {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  width: 100% !important;
+  height: 18px !important;
+  min-height: 18px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  cursor: pointer;
+}
+qt-html.qt-root .qt-hub-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--accent, #2962ff) 0 var(--hub-range-pct, 50%),
+    rgba(128, 128, 128, 0.28) var(--hub-range-pct, 50%) 100%
+  );
+}
+qt-html.qt-root .qt-hub-range::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid var(--accent, #2962ff);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }

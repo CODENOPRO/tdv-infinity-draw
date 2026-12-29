@@ -4,6 +4,7 @@
   "subPath": "",
   "checkIntervalMinutes": 30,
   "changelog": [
-    "v2.0.1: Xóa sạch viền đen (strokeText halo) quanh chữ trên mọi công cụ vẽ (Fib, Box, Line, Text...) & nhận diện chính xác màu nền thực của vùng biểu đồ"
+    "v2.0.2: Thêm thanh kéo chỉnh Kích thước (45%–125%) & Vị trí cao/thấp (0px–140px) + Tự ẩn ngay trong menu cài đặt thanh công cụ để không che trục thời gian",
+    "v2.0.1: Xóa sạch viền đen quanh chữ trên mọi công cụ vẽ & nhận diện màu nền thực của biểu đồ"
   ]
 }
